@@ -146,6 +146,7 @@ fn read_order(v: Option<&J>) -> Vec<usize> {
             let n = match x {
                 J::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
                 J::String(s) => s.trim().parse::<i64>().ok(),
+                J::Bool(b) => Some(*b as i64),
                 _ => None,
             };
             if let Some(n) = n {
@@ -191,7 +192,8 @@ impl ConditionSet {
             rule_not_material: s_or(d.get("rule_not_material"), "material"),
             rule_not_hit: s_or(d.get("rule_not_hit"), "skip"),
             order: read_order(d.get("order")),
-            rev: d.get("rev").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0),
+            rev: d.get("rev").and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).unwrap_or(0),
             updated_at: s_or(d.get("updated_at"), ""),
             updated_by: s_or(d.get("updated_by"), ""),
         }
