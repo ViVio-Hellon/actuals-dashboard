@@ -4,3 +4,4 @@ __pycache__/
 config/credentials.json
 src-tauri/target/
 src-tauri/gen/
+/target/

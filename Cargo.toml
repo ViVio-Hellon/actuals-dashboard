@@ -1,0 +1,10 @@
+# 倉入実績集計（Rust）。crates/actuals がすべての処理（判定・集計・保存・画面の API）、src-tauri が exe。
+[workspace]
+members = ["crates/actuals", "src-tauri"]
+resolver = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

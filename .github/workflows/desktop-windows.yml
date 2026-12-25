@@ -5,7 +5,7 @@
 #
 # 確かめること:
 #   - Python の試験（Windows の上で。標準入出力のやりとり・番号と起動時刻の判定は OS で違いが出やすい）
-#   - Rust の試験
+#   - Rust の試験（移植した判定・集計を Python 版の出力と全件照合する。tools/dump_reference.py で作り直して差が無いことも）
 #   - 作った exe を本当に起動し、画面が Python から届くこと・ポートで待ち受けないこと・
 #     2 回目の起動とブラウザ版が止まること・stop.bat で止まること・止めたら Python も終わること
 name: デスクトップ版（Windows）
@@ -34,25 +34,30 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
+
+      # Rust 版が照合に使う Python 版の出力を、この PC で作り直す（入れてある正解が古くないこと）
+      - name: Python 版の出力を作り直して差が無いか
+        env:
+          PYTHONIOENCODING: utf-8
+        shell: pwsh
+        run: |
+          python tools/dump_reference.py
+          git diff --exit-code --stat -- crates/actuals/tests/reference
 
       - name: Rust の試験
-        working-directory: src-tauri
-        run: cargo test --release
+        run: cargo test --release --workspace
 
       - name: exe を作る
-        working-directory: src-tauri
-        run: cargo build --release
+        run: cargo build --release -p actuals-dashboard-desktop
 
       - name: 作った exe を起動して確かめる
         env:
           PYTHONIOENCODING: utf-8
-        run: python scripts/desktop_smoke.py --exe src-tauri/target/release/ActualsDashboard.exe
+        run: python scripts/desktop_smoke.py --exe target/release/ActualsDashboard.exe
 
       - name: 配る名前にする
         shell: pwsh
-        run: Copy-Item src-tauri/target/release/ActualsDashboard.exe "倉入実績集計.exe"
+        run: Copy-Item target/release/ActualsDashboard.exe "倉入実績集計.exe"
 
       - uses: actions/upload-artifact@v6
         with:

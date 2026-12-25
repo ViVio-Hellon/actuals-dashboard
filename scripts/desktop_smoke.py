@@ -11,7 +11,7 @@
     6. exe を止めると Python も終わる（取り残さない）
 
 使い方:
-    python scripts/desktop_smoke.py --exe src-tauri/target/release/ActualsDashboard.exe
+    python scripts/desktop_smoke.py --exe target/release/ActualsDashboard.exe
     （Linux では DISPLAY が要る。例: xvfb-run python scripts/desktop_smoke.py --exe ...）
 
 作業用のフォルダ（設定・共有・ログ）は一時フォルダに作る。本番の領域は触らない。
