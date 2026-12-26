@@ -897,7 +897,7 @@ impl Service {
             let me2 = me.clone();
             let cancelled = move |_: &AppError| me2.rne.cancelled();
             let got = logsetup::timed("SymNavi で RNE を実行して取り出す", logsetup::Timed { files, fields, expected: Some(&cancelled), ..Default::default() }, |fr| {
-                let got = super::symnavi::extract_rows(&opts, report)?;
+                let got = super::symnavi::extract_rows(&opts, report.clone())?;
                 fr.note("rows", json!(got.1.len()));
                 Ok(got)
             })?;

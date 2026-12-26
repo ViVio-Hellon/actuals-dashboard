@@ -15,7 +15,8 @@ use super::logsetup;
 const LOG: &str = "actuals.update";
 
 /// 進み具合の知らせ（割合 0〜1、いまの段階）
-pub type Report<'a> = &'a (dyn Fn(Option<f64>, &str) + Sync);
+/// 進み具合を知らせる口（割合, 文言）。SymNavi の小窓の見張りの糸からも呼ぶので、糸をまたいで持てる形
+pub type Report = Arc<dyn Fn(Option<f64>, &str) + Send + Sync>;
 pub type Job = Box<dyn FnOnce(Report) -> Result<Map<String, J>> + Send>;
 
 #[derive(Default)]
@@ -116,7 +117,7 @@ fn run(st: Arc<Mutex<St>>, lines: logsetup::Sink, job: Job, op: String) {
     logsetup::add_sink("actuals.symnavi", lines.clone(), 300);
     let st2 = st.clone();
     let lines2 = lines.clone();
-    let report = move |frac: Option<f64>, text: &str| {
+    let report: Report = Arc::new(move |frac: Option<f64>, text: &str| {
         let mut s = st2.lock().unwrap();
         if let Some(f) = frac {
             s.progress = f.clamp(0.0, 1.0);
@@ -129,10 +130,10 @@ fn run(st: Arc<Mutex<St>>, lines: logsetup::Sink, job: Job, op: String) {
                 q.pop_front();
             }
         }
-    };
+    });
     let st3 = st.clone();
     let cancelled = move |_: &AppError| st3.lock().unwrap().cancelled;
-    let res = logsetup::timed("データ更新", logsetup::Timed { expected: Some(&cancelled), ..Default::default() }, |_| job(&report));
+    let res = logsetup::timed("データ更新", logsetup::Timed { expected: Some(&cancelled), ..Default::default() }, |_| job(report.clone()));
     {
         let mut s = st.lock().unwrap();
         match res {

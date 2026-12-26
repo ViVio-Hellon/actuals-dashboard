@@ -343,6 +343,207 @@ def _cond_db(p):
         con.close()
 
 
+# ---------------------------------------------------------------- SymNavi 連携（第 4 段）
+class FakeDde:
+    """DDE の相手の代わり（SymNavi の画面の代わり）。Rust の試験（tests/symnavi_cases.rs の FakeDde）と同じ動き。
+
+    plan: connect_fail = 接続を断る回数 / open = 開く命令への返事の並び（"ok" 以外は断る）/
+          save = "ok"・"timeout"（返事は時間切れだがファイルはできる）・"notprocessed" / write = 保存させるファイルの種類
+    """
+    ERR = {"NOTPROCESSED": 0x4009, "BUSY": 0x4001, "NO_CONV": 0x400A, "EXECACKTIMEOUT": 0x4005}
+
+    def __init__(self, plan, log, files):
+        self.plan, self.log, self.files = plan, log, files
+        self.cf = int(plan.get("connect_fail", 0))
+        self.opens = list(plan.get("open", []))
+        self.err = 0
+
+    def last_error(self):
+        return self.err
+
+    def connect(self, service, topic):
+        self.log.append(f"connect {service}/{topic}")
+        if self.cf > 0:
+            self.cf -= 1
+            self.err = self.ERR["NO_CONV"]
+            return False
+        self.err = 0
+        return True
+
+    def execute(self, command, timeout_ms):
+        self.log.append(command)
+        if command.startswith("[Open("):
+            r = self.opens.pop(0) if self.opens else (self.plan.get("open_rest") or "ok")
+            if r != "ok":
+                self.err = self.ERR[r]
+                return False, 0, self.err
+            return True, 0x8000, 0
+        if command.startswith("[Save("):
+            path = command[len('[Save("'):].split('"', 1)[0]
+            mode = self.plan.get("save", "ok")
+            if mode in ("ok", "timeout") and self.plan.get("write") != "none":
+                Path(path).write_bytes(self.files[self.plan.get("write", "xls")])
+            if mode == "ok":
+                return True, 0x8000, 0
+            self.err = self.ERR["EXECACKTIMEOUT" if mode == "timeout" else "NOTPROCESSED"]
+            return False, 0, self.err
+        return True, 0x8000, 0
+
+    def pump(self, seconds):
+        import time
+        time.sleep(seconds)
+
+    def close(self):
+        self.log.append("close")
+
+
+def symnavi_files(g):
+    """SymNavi に保存させるファイルの中身（Rust の試験も同じものを作る）。"""
+    xls = (ROOT / "crates" / "actuals" / "tests" / "fixtures" / "symnavi_page1.xls").read_bytes()
+    txt = ("倉入実績（表題）\r\n" + "ﾛｯﾄ番号\t品名\t重量\r\n" + "A001\tＳＵＳ板\t1,234.50\r\n" + "A002\t鋼板\t35.000\r\n"
+           + "\r\n" + "合計 2 件\r\n").encode("cp932")
+    dup = ("ﾛｯﾄ番号\tBOX番号\tBox番号\t\tﾛｯﾄ番号\r\nB1\tx\ty\tz\tw\r\nB2\r\n").encode("cp932")
+    return {"xls": xls, "txt": txt, "dup": dup, "empty": b""}
+
+
+SYMNAVI_FLOWS = [
+    ("ok", {"connect_fail": 2, "open": ["NOTPROCESSED", "BUSY"], "save": "ok", "write": "xls"}, {}),
+    ("text_in_xls_name", {"save": "ok", "write": "txt"}, {}),
+    ("dup_columns", {"save": "timeout", "write": "dup"}, {}),
+    ("no_file", {"save": "ok", "write": "none"}, {"result_wait_sec": 1}),
+    ("empty_file", {"save": "ok", "write": "empty"}, {"result_wait_sec": 1}),
+    ("no_connect", {"connect_fail": 99}, {"startup_wait_sec": 2}),
+    ("open_refused", {"open_rest": "NOTPROCESSED"}, {"startup_wait_sec": 2}),
+    ("save_refused", {"save": "notprocessed"}, {"startup_wait_sec": 1}),
+    ("no_login", {}, {"cred": {"id": "", "pass": ""}}),
+    ("no_rne", {}, {"rne": "none.RNE"}),
+]
+
+
+def symnavi_cases(g):
+    import shutil
+    import tempfile
+    from actuals import rne_runner
+    from actuals.symnavi.extract import dde as D
+    from actuals.symnavi.extract import naviapi as N
+    from actuals.symnavi.extract import symnavi as S
+    from actuals.symnavi.extract import winwatch as W
+    from actuals.symnavi.transform import tsv_reader as T
+    from actuals.symnavi.transform import xls_reader as X
+    tmp = Path(tempfile.mkdtemp())
+    out = {}
+    try:
+        nums = ["35.000", "1220.00", "1,234.50", "-0.00", "0012", "001.50", "12,34", "1,234,567.890", " 7.10 ", "abc", "",
+                "-12", "0.0", "1e5", "１２", "1,23", "-0", "10.", ".5", "12.3400"]
+        out["norm_number"] = [[v, N.norm_number(v)] for v in nums]
+        out["unique_columns"] = [T.unique_columns(c) for c in
+                                 [["a", "A", "a_2", "a"], ["BOX番号", "Box番号", "box番号_2"], ["x", "y"], ["Straße", "STRASSE"]]]
+        tsvs = {"plain": "a\tb\tc\n1\t2\t3\n4\t5\n6\t7\t8\t9\n\n\n10\t\t\n".encode(),
+                "bom_crlf": b"\xef\xbb\xbf\x20col\r\n\tx\r\n1\t2\r\n\r\n",
+                "quotes": 'h1\t"h2"\n"a\tb"\tc\n'.encode(), "cr": b"a\rb\r1\r", "dup": "k\tK\t\n1\t2\t3\n".encode()}
+        rt = {}
+        for name, b in tsvs.items():
+            p = tmp / f"{name}.tsv"
+            p.write_bytes(b)
+            rt[name] = list(T.read_tsv(p))
+        out["read_tsv"] = rt
+        files = symnavi_files(g)
+        texts = {"titled": (files["txt"], "TXT", "cp932"), "dup": (files["dup"], "TXT", "cp932"),
+                 "csv": ('"ﾛｯﾄ番号","品名"\r\n"C1","a,b"\r\n"C2","改\n行"\r\n'.encode("cp932"), "CSV", "cp932"),
+                 "bom": (b"\xef\xbb\xbfx\ty\n1\t2\n", "TXT", "cp932"), "utf8": ("x\ty\n漢\t字\n".encode(), "TXT", "utf-8"),
+                 "nul": (b"\x00\x01PK", "TXT", "cp932"), "blank": (b" \t \r\n\r\n", "TXT", "cp932"),
+                 "lines": ("a\tb\x0bc\td\x1ce\tf\u2028g\th\r\ni\tj".encode("utf-8"), "TXT", "utf-8"),
+                 "footer_only": ("a\tb\n1\t2\nnote\nend\n".encode(), "TXT", "utf-8")}
+        tt = {}
+        for name, (b, fmt, enc_) in texts.items():
+            src, dst = tmp / f"t_{name}.txt", tmp / f"t_{name}.tsv"
+            src.write_bytes(b)
+            try:
+                r = S.text_to_tsv(src, dst, fmt, encoding=enc_)
+                tt[name] = {"ret": list(r), "out": dst.read_bytes().decode("utf-8")}
+            except S.ExtractError as e:
+                tt[name] = {"error": str(e).replace(str(tmp), "<TMP>").replace("\\", "/"), "code": e.code}
+        out["text_to_tsv"] = tt
+        dst = tmp / "x.tsv"
+        r = X.xls_to_tsv(ROOT / "crates" / "actuals" / "tests" / "fixtures" / "symnavi_page1.xls", dst, "Page1")
+        out["xls_to_tsv"] = {"ret": list(r), "out": dst.read_bytes().decode("utf-8")}
+        jobs = {
+            "ok": ({"ok": True, "fields": 3, "records": 2, "cols": [{"what": "cp", "kind": 1, "name": "ﾛｯﾄ番号"}, {"what": "di", "kind": 3, "name": "x"},
+                                                                   {"what": "di", "kind": "4", "name": "重量"}, {"what": "di", "kind": 4, "name": "品名"}]},
+                   "A1\t1,234.500\t板\\r\\n厚\nA2\t0012\t\t\n"),
+            "crlf": ({"ok": True, "fields": 2, "records": 2, "cols": [{"what": "cp", "kind": 1, "name": "a"}, {"what": "cp", "kind": 1, "name": "b"}]}, "1\t2\r\n3\t4\r\n"),
+            "not_ok": ({"ok": False, "error": "ログインできません"}, ""),
+            "names": ({"ok": True, "fields": 2, "cols": [{"what": "cp", "kind": 1, "name": "a"}]}, "1\t2\n"),
+            "blank_name": ({"ok": True, "fields": 1, "cols": [{"what": "cp", "kind": 1, "name": ""}]}, "1\n"),
+            "count": ({"ok": True, "fields": 1, "records": 3, "cols": [{"what": "cp", "kind": 1, "name": "a"}]}, "1\n2\n"),
+            "width": ({"ok": True, "fields": 2, "records": 0, "cols": [{"what": "cp", "kind": 1, "name": "a"}, {"what": "di", "kind": 4, "name": "b"}]}, "1\t2\n3\n"),
+        }
+        bt = {}
+        for name, (job, text) in jobs.items():
+            p = tmp / f"api_{name}.txt"
+            p.write_bytes(text.encode("utf-8"))
+            job = {**job, "out": str(p)}
+            d = tmp / f"api_{name}.tsv"
+            try:
+                r = N.build_tsv(job, d)
+                bt[name] = {"ret": list(r), "out": d.read_bytes().decode("utf-8"), "header": N.header_of(job)}
+            except N.NaviApiError as e:
+                bt[name] = {"error": str(e)}
+        out["build_tsv"] = bt
+        out["wait_text"] = [S.SymNaviExtractor.wait_text(None, sec, 120, dlg) for sec, dlg in
+                            [(3, {}), (35, {}), (40, {"text": "SymNavi のエラー:「x」"}), (0, {"text": ""})]]
+        out["kv"] = S._kv("wait sec=5 limit=300 file=-1 own_books=0 x")
+        out["flows"] = symnavi_flows(g, tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return out
+
+
+def symnavi_flows(g, tmp):
+    """SymNavi の画面の代わり（FakeDde）で、データ更新の取り出しを通す。窓・VBScript・拡張 API は使えないものとして動かす
+    （どの OS でも同じ正解になるように。Rust の試験は SymNaviExtractor.offline で同じにする）。"""
+    from actuals import rne_runner
+    from actuals.symnavi.extract import dde as D
+    from actuals.symnavi.extract import naviapi as N
+    from actuals.symnavi.extract import symnavi as S
+    from actuals.symnavi.extract import winwatch as W
+    files = symnavi_files(g)
+    saved = (W.available, S.SymNaviExtractor._start, S.VbsRunner.run, N.run_probe, D.Win32Dde)
+
+    def no_vbs(self, script, args, on_line=None):
+        raise S.ExtractError("VBScript の実行は Windows でのみ可能です（検証には extract.mode=tsv_dir を使ってください）", "ENV-002")
+
+    def no_api(*a, **k):
+        raise N.NaviApiError("拡張 API は Windows でのみ使えます")
+
+    flows = {}
+    try:
+        W.available = lambda: False
+        S.SymNaviExtractor._start = lambda self: None
+        S.VbsRunner.run = no_vbs
+        N.run_probe = no_api
+        for name, plan, opt in SYMNAVI_FLOWS:
+            work = tmp / f"flow_{name}"
+            work.mkdir()
+            rne = work / "梱包実績(当月_倉入れ日付順).RNE"
+            rne.write_bytes(b"RNE")
+            log = []
+            D.Win32Dde = lambda: FakeDde(plan, log, files)
+            cred = opt.get("cred", {"id": "user1", "pass": "secret-pass"})
+            try:
+                got = rne_runner.extract_rows(work / opt["rne"] if "rne" in opt else rne, work, str(work / "SymNavi.exe"), "SRV", cred,
+                                              opt.get("startup_wait_sec", 20), opt.get("result_wait_sec", 120), "", lambda f, t: None)
+                res = {"columns": got["columns"], "count": len(got["rows"]), "head": got["rows"][:3], "tail": got["rows"][-2:]}
+            except Exception as e:  # noqa: BLE001
+                res = {"error": str(e), "type": type(e).__name__}
+            res["dde"] = log
+            res["left"] = sorted(p.name for p in work.iterdir() if p.name != rne.name and p.is_file())
+            flows[name] = norm(res, str(tmp))
+    finally:
+        W.available, S.SymNaviExtractor._start, S.VbsRunner.run, N.run_probe, D.Win32Dde = saved
+    return flows
+
+
 def main():
     g = json.loads((ROOT / "tests" / "fixtures" / "golden_202206.json").read_text(encoding="utf-8"))
     vba_cs = ConditionSet.from_dict(g["conditions"])
@@ -362,6 +563,7 @@ def main():
     store_files()
     (OUT / "io.json").write_bytes(json.dumps(io_files(g), ensure_ascii=False, indent=1).encode("utf-8"))   # どの OS でも \n
     (OUT / "service.json").write_bytes(json.dumps(service_scenario(g), ensure_ascii=False, indent=1).encode("utf-8"))
+    (OUT / "symnavi.json").write_bytes(json.dumps(symnavi_cases(g), ensure_ascii=False, indent=1).encode("utf-8"))
     print("written", OUT)
 
 

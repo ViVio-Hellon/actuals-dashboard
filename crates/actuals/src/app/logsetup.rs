@@ -509,6 +509,12 @@ pub fn exception(logger: &str, message: impl Into<String>, e: &AppError) {
     emit(Record { level: Level::Error, logger, message: message.into(), event: None, full: false, op: None, exc: Some(e) });
 }
 
+/// log.warning(..., exc_info=True) と同じ（WARNING に、エラーの種類・メッセージ・発生箇所を付ける）
+#[track_caller]
+pub fn warning_exc(logger: &str, message: impl Into<String>, e: &AppError) {
+    emit(Record { level: Level::Warning, logger, message: message.into(), event: None, full: false, op: None, exc: Some(e) });
+}
+
 #[track_caller]
 fn ev(level: Level, logger: &str, message: String, kind: &str, fields: Map<String, J>) {
     let mut e = fields;
