@@ -43,6 +43,7 @@ jobs:
         run: |
           python tools/dump_reference.py
           git diff --exit-code --stat -- crates/actuals/tests/reference
+          if ($LASTEXITCODE -ne 0) { python tools/ref_diff.py; exit 1 }
 
       - name: Rust の試験
         run: cargo test --release --workspace

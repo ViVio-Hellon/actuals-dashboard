@@ -20,3 +20,11 @@ gethostname = "0.5"
 glob = "0.3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
+axum = { version = "0.7", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+include_dir = "0.7"
+percent-encoding = "2"
+subtle = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Console"] }
