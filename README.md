@@ -3,32 +3,35 @@
 旧 Excel VBA ブック「倉入実績グループ集計」（SymNavi の倉入実績を 15 グループに振り分け、日別・月別・直別に
 重量と枚数を集計する）を、ブラウザで使う業務ツールに置き換えたものです。
 
-- **Python 標準ライブラリだけ**で動きます（http.server / sqlite3 / csv / logging / subprocess）。追加パッケージ不要。
+- **`倉入実績集計.exe` 1 つ**で動きます（Rust でコンパイル）。Python・追加のソフトは要りません（2026-12 に Python 版から全面移行）。
 - **SymNavi からの取り出しもこのツールの中で行います。** 「データ更新」で SymNavi を起動し、RNE を実行して当月の倉入実績を取り出し、
-  そのまま共有の蓄積に取り込みます（SymNavi とのやり取りは RNEConverter のものを `actuals/symnavi/` に写して使用。RNEConverter は不要）。
+  そのまま共有の蓄積に取り込みます（RNEConverter は不要）。
 - 見た目・部品・決まりは **python-web-tools**（梱包資材総合ツール）と同じです（tokens.css / components.css / toast / askbox、
   エラー応答の形、ログの決まり、`config/app.json`）。
 - 判定・計算・集計は旧 VBA と同じ結果になることを、受領ブックの保存値（987 件）と全件照合しています。
+  移行前の Python 版とも、同じ入力の結果を全件突き合わせています（`crates/actuals/tests/reference`）。
 
-解析と移植の記録: `docs/01_現行VBA解析.md`、`docs/02_移植計画.md`、デスクトップ版: `docs/03_デスクトップ版.md`
+解析と移植の記録: `docs/01_現行VBA解析.md`、`docs/02_移植計画.md`、デスクトップ版: `docs/03_デスクトップ版.md`、
+Rust への移行: `docs/04_Rust移行設計.md`
 
 **使い方は 2 つ（同時には動かない。後から開いた方が止まる）:**
 
 | | 開き方 | 中身 |
 |---|---|---|
-| デスクトップ版（ふだん） | `倉入実績集計.exe` | 専用の窓。**ポートを使わない**。窓は Rust（Tauri）、処理は Python（下と同じもの） |
-| ブラウザ版（予備） | `Start.vbs` / `start.bat` | 127.0.0.1 で待ち受け、ブラウザで開く（前と同じ） |
+| デスクトップ版（ふだん） | `Start.vbs`（または `倉入実績集計.exe` を直接） | 専用の窓。**ポートを使わない** |
+| ブラウザ版（予備） | `start.bat` | 127.0.0.1 で待ち受け、既定のブラウザで開く。ログをコンソールにも出す |
 
 ```
-Python（標準ライブラリだけ）
-  ├─ http.server ── ブラウザ画面（127.0.0.1、起動ごとのトークン）
-  ├─ sqlite3 ────── 共有フォルダ: 条件表・手動訂正（actuals_master.sqlite3）／蓄積した実績（actuals_history.sqlite3）
-  ├─ csv ────────── 月集計・明細・年集計を指定フォルダへ書き出し（ダウンロードはしない）
-  ├─ logging ────── <ログの出力パス>\actualsdashboard\actualsdashboard_<PC>_<日付>.log ／ _記録_<PC>_<日付>.jsonl
-  ├─ subprocess ─── 「データ更新」: SymNavi.exe を起動（拡張 API は PowerShell の navi_api.ps1）
-  ├─ ctypes ─────── SymNavi への DDE（Open → Save → Close。旧 VBA と同じ手順）
-  └─ cscript ────── 上の 2 つがだめな時だけ、旧 VBA と同じく Excel 経由で取り出す（予備）
-（Access は使わないので ADODB・ACE は使わない）
+倉入実績集計.exe（Rust 1 つ）
+  ├─ 窓（Tauri / WebView2）── デスクトップ版。画面の要求を同じプロセスの中で受ける（ポートなし）
+  ├─ Axum ───────── ブラウザ版（予備）: 127.0.0.1、起動ごとのトークン
+  ├─ SQLite ─────── 共有フォルダ: 条件表・手動訂正（actuals_master.sqlite3）／蓄積した実績（actuals_history.sqlite3）
+  ├─ CSV ────────── 月集計・明細・年集計を指定フォルダへ書き出し（ダウンロードはしない）
+  ├─ ログ ───────── <ログの出力パス>\actualsdashboard\actualsdashboard_<PC>_<日付>.log ／ _記録_<PC>_<日付>.jsonl
+  ├─ 「データ更新」: SymNavi.exe を起動。拡張 API（32 bit PowerShell の navi_api.ps1。exe に入れてある）
+  ├─ DDE（Win32）── SymNavi への Open → Save → Close（旧 VBA と同じ手順）
+  └─ cscript ────── 上の 2 つがだめな時だけ、旧 VBA と同じく Excel 経由で取り出す（予備。VBScript は exe に入れてある）
+（Access は使わないので ADODB・ACE は使わない。画面の HTML / CSS / JS も exe に入れてある）
 ```
 
 ## 画面
@@ -58,7 +61,8 @@ Python（標準ライブラリだけ）
 
 ## 準備
 
-1. Python 3.8 以上（追加パッケージ不要）。
+1. ツールのフォルダ（`倉入実績集計.exe`・`config\`・`Start.vbs`・`start.bat`・`stop.bat`）を共有フォルダに置く。
+   Python は要らない。デスクトップ版の窓は Windows の WebView2（Windows 10/11 には入っている）を使う。
 2. SymNavi（`C:\NAVICL\bin\SymNavi.exe`）が入っている PC で使う。RNEConverter は要らない。
 3. `Start.vbs` で起動し、「パスの設定」で次を指定する（下の節）。最低限は ①-1 RNE ファイル・①-4 SymNavi のログイン・② 共有フォルダ。
 4. 旧ブックがあれば、データ画面の「旧ブックからの移行」で DATA と手動訂正を取り込む
@@ -99,10 +103,23 @@ Python（標準ライブラリだけ）
 
 | ファイル | 動き |
 |---|---|
-| `Start.vbs` | 通常の起動（コンソールなし）。すでに起動していれば、その画面を開く |
-| `start.bat` | 同じ画面を開き、ログをコンソールにも出す。`start.bat --import-workbook 旧ブック.xlsm` で移行 |
-| `倉入実績集計.exe` | デスクトップ版（ポートを使わない専用の窓）。すでに起動していれば、その窓を前に出す。ブラウザ版が動いていれば理由を出して止まる |
+| `Start.vbs` | 通常の起動: デスクトップ版（`倉入実績集計.exe`）を開く。すでに起動していれば、その窓を前に出す。ブラウザ版が動いていれば理由を出して止まる |
+| `start.bat` | 予備: ブラウザ版を開き、ログをコンソールにも出す。すでに起動していれば、その画面を開く。`start.bat --import-workbook 旧ブック.xlsm` で移行 |
 | `stop.bat` | どちらの版も止める（`STOP_NOPAUSE=1` で一時停止なし）。画面に終了を頼む（画面右上の「終了」と同じ。デスクトップ版は窓に「閉じて」と頼む）。応答しない・15 秒たっても終わらない時は、記録してあるプロセスを強制終了（taskkill /T /F）し、残ったロックを片付ける |
+
+exe の引数（.bat の中身。直接使ってもよい）:
+
+```
+倉入実績集計.exe                                   デスクトップ版
+倉入実績集計.exe --browser [--no-browser] [--port 8751]  ブラウザ版
+倉入実績集計.exe --stop                            動いている画面を終了
+倉入実績集計.exe --import-workbook 旧ブック.xlsm [--with-conditions]   旧ブックからの移行
+倉入実績集計.exe --compare-vba 旧ツールで集計したブック.xlsm            並行運用中の突き合わせ（差があれば終了コード 1）
+倉入実績集計.exe --make-golden 受領ブック.xlsm 出力.json              照合用の正解データを作る
+```
+
+.bat と Start.vbs は、同じフォルダの `ActualsDashboard.exe` か、ほかの名前の exe（`倉入実績集計.exe`）を探して使います。
+データ更新で起動した SymNavi・cscript・PowerShell は exe と同じまとまり（ジョブ）に入れ、exe が終われば（落ちても）一緒に止まります。
 
 二重起動の判定: 起動時に `web.lock` へプロセスの番号と**起動時刻**を書き、両方が合う時だけ「起動中」とみなします
 （Windows は番号を使い回すので、PC を再起動した後に別のプログラムが同じ番号を持つことがある）。合わなければ残ったファイルを片付けて普通に起動します。
@@ -113,7 +130,6 @@ stop.bat も同じ判定で、本人でない番号は終わらせず、ファ�
 ブラウザ版とデスクトップ版は同時に動きません（同じ `web.lock` を取り合う）。後から開いた方が理由を出して止まり、先の方には触りません。
 
 ブラウザ版は、画面をすべて閉じると 2 分後、開いたまま問い合わせが無ければ 12 時間後に自動で終わります。
-どの .bat も `config\python_path.txt` に Python のフルパスを書くとそれを使います（pythonw.exe を書いても .bat はコンソールの出る python.exe を使う）。
 
 ## データの持ち方
 
@@ -131,7 +147,7 @@ stop.bat も同じ判定で、本人でない番号は終わらせず、ファ�
 移した後、この PC の物は `…_移した_<日時>.sqlite3` の名前で残します（消さない）。取り込みの記録には「この PC から移した」と残ります。
 
 共有の SQLite には複数の PC が直接書きません（SMB 上ではロックが正しく効かないことがあるため）。
-保存のたびに「ロックファイルで 1 台ずつ → 手元で直す → 一時ファイルを置いて os.replace で差し替え」、
+保存のたびに「ロックファイルで 1 台ずつ → 手元で直す → 一時ファイルを置いて差し替え」、
 読む時は「変わっていれば手元に写して読み取り専用で読む」です。共有に届かない時は手元の最後の控えを表示し、帯で知らせます。
 その日最初の保存の前に `backup\` へ控えを残します（14 日分）。
 
@@ -170,7 +186,7 @@ all-tools（日報複合ツール）と同じ決まりです。
 
 | 出来事（kind） | 中身 | いつ |
 |---|---|---|
-| 起動・終了 | ツール名・版・モード・PC・利用者・pid・Python／終了の理由・終了コード・稼働秒 | 起動時・終了時（画面の終了、画面を閉じた、放置、stop.bat） |
+| 起動・終了 | ツール名・版・モード・PC・利用者・pid・実行（Rust 版）／終了の理由・終了コード・稼働秒 | 起動時・終了時（画面の終了、画面を閉じた、放置、stop.bat） |
 | 処理開始・処理終了 | 処理名・開始時刻・秒・結果（正常／中断／エラー）・件数など | 押した操作（データ更新・取り込み・保存・CSV など）は必ず組で。画面の読み込みは 3 秒以上・失敗の時だけ |
 | 読込 | 読込先・件数・秒 | SymNavi の結果、集計に使うロット、共有のファイルの写し、xls・貼付け・.sqlite3・旧ブック |
 | 保存 | 保存先・件数・秒 | 蓄積・条件表・手動訂正（共有）、その日の控え、CSV、設定、SymNavi のログイン（中身は書かない） |
@@ -185,7 +201,10 @@ all-tools（日報複合ツール）と同じ決まりです。
 ## 試験と照合
 
 ```
-python -m unittest discover -s tests -t .              # 129 件（正解データ照合・境界値・同時保存・画面 API・旧ブック読込・パス設定・データ更新・停止・ログ）
-python tools/compare_with_vba.py 旧ツールで集計したブック.xlsm   # 並行運用中の突き合わせ
-python tools/make_golden.py 受領ブック.xlsm tests/fixtures/golden_YYYYMM.json   # 正解データを作る
+cargo test --release -p actuals         # 処理の試験（正解データ照合・Python 版との全件照合・境界値・同時保存・画面 API・
+                                        #   旧ブック読込・パス設定・データ更新・SymNavi 連携・停止・ログ・入口のモード）
+cargo build --release -p actuals-dashboard-desktop   # exe を作る（Windows）
+powershell -File scripts\desktop_smoke.ps1 -Exe 倉入実績集計.exe   # exe を本当に起動して確かめる（Python を PATH から外して）
 ```
+
+GitHub Actions（Windows）が、押すたびに上の 3 つを流し、exe を成果物 `ActualsDashboard-windows` に置きます。

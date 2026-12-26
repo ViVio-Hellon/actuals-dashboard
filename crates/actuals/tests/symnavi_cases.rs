@@ -1,4 +1,4 @@
-//! SymNavi 連携（データ更新の取り出し）を Python 版と比べる（tests/reference/symnavi.json。tools/dump_reference.py の symnavi_cases）。
+//! SymNavi 連携（データ更新の取り出し）を Python 版と比べる（tests/reference/symnavi.json。移行前の Python 版 tools/dump_reference.py の symnavi_cases が作った）。
 //!
 //! SymNavi の画面の代わりに FakeDde（Python 版の FakeDde と同じ動き）を使い、窓の見張り・VBScript・拡張 API は
 //! 使えないものとして動かす（どの OS でも同じ正解）。DDE の命令の並び・エラーの文言・残ったファイルまで比べる。

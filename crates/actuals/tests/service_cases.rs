@@ -1,6 +1,6 @@
 //! 画面から呼ぶ処理（Service）を、Python 版と同じ順に呼んで結果を比べる（tests/reference/service.json）。
 //!
-//! 呼ぶ順と引数は tools/dump_reference.py の service_scenario が決める（ここは読んでその通りに呼ぶだけ）。
+//! 呼ぶ順と引数は移行前の Python 版 tools/dump_reference.py の service_scenario が決めた（reference/README.md。ここは読んでその通りに呼ぶだけ）。
 //! 時刻・一時フォルダなど毎回変わるものは、Python 版と同じ規則（norm）で除いてから比べる。
 mod common;
 
@@ -99,7 +99,7 @@ fn test_service_same_as_python() {
     let t = Tmp::new("svc");
     let tmp = t.0.to_string_lossy().to_string();
     std::env::set_var("ACTUALS_TOOL_CONFIG", t.0.join("tool"));
-    // 記録に残る PC・人の名前（tools/dump_reference.py と同じ）
+    // 記録に残る PC・人の名前（移行前の Python 版 tools/dump_reference.py と同じ）
     for (k, v) in [("USERNAME", "試験者"), ("USER", "試験者"), ("COMPUTERNAME", "試験PC")] {
         std::env::set_var(k, v);
     }

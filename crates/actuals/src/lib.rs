@@ -7,4 +7,5 @@ pub mod app;
 pub mod core;
 pub mod entry;
 pub mod io;
+pub mod tools;
 pub mod web;

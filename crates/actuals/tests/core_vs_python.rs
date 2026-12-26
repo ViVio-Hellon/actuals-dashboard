@@ -1,4 +1,4 @@
-//! 判定・集計・グラフを、Python 版の出力（tests/reference/core.json、tools/dump_reference.py が作る）と全件照合する。
+//! 判定・集計・グラフを、Python 版の出力（tests/reference/core.json。移行前の Python 版 tools/dump_reference.py が作った。reference/README.md）と全件照合する。
 //!
 //! 受領ブック（2022/06）の 987 ロットについて、旧 VBA 方式・修正版・初期値（設備仕様）・順番を変えた条件表の 4 通り、
 //! 判定の経過、月・年の集計、全グループの明細、直別、グラフの描画計画までを 1 つずつ比べる。

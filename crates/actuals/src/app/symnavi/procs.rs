@@ -268,9 +268,9 @@ pub fn start_minimized(command_line: &str, cwd: Option<&Path>) -> std::io::Resul
 
 // ---------------------------------------------------------------- cscript・PowerShell
 /// 埋め込みの台本（VBScript・PowerShell）。Python 版と同じファイルを exe に入れ、使う時に作業フォルダへ書き出す
-pub const SYMNAVI_DDE_VBS: &[u8] = include_bytes!("../../../../../actuals/symnavi/extract/vbs/symnavi_dde.vbs");
-pub const XLS_TO_TSV_VBS: &[u8] = include_bytes!("../../../../../actuals/symnavi/extract/vbs/xls_to_tsv.vbs");
-pub const NAVI_API_PS1: &[u8] = include_bytes!("../../../../../actuals/symnavi/extract/ps/navi_api.ps1");
+pub const SYMNAVI_DDE_VBS: &[u8] = include_bytes!("../../../assets/symnavi/symnavi_dde.vbs");
+pub const XLS_TO_TSV_VBS: &[u8] = include_bytes!("../../../assets/symnavi/xls_to_tsv.vbs");
+pub const NAVI_API_PS1: &[u8] = include_bytes!("../../../assets/symnavi/navi_api.ps1");
 
 /// 台本を <作業フォルダ>\scripts に書き出す（中身が同じなら書かない）
 pub fn script_file(work: &Path, name: &str, body: &[u8]) -> std::io::Result<PathBuf> {

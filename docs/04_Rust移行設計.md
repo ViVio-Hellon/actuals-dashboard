@@ -79,3 +79,33 @@ Start.vbs・start.bat・stop.bat は残し、中身を exe の呼び出しにす
 - 共有フォルダの SQLite: 書き方（ロックファイル→手元で直す→差し替え）を同じにする。Python 版と Rust 版が同時に書かないよう web.lock を共通に。
 - SymNavi: Linux では試せない。Windows の CI（SymNavi の代わりの小さな DDE サーバー）と実機で確かめる。
 - exe の大きさ・起動の速さ: Tauri＋Axum で 10 MB 前後の見込み。
+
+## 進み具合（2026-12-26）
+
+5 段階すべてを終え、リポジトリから Python を取り除いた（最後に Python 版があったのはコミット `428b57c`）。
+
+| 段階 | 結果 |
+|---|---|
+| 1 core | 判定・集計・グラフを、受領ブック 987 件と Python 版の出力（4 通りの条件表）に全件照合 |
+| 2 store・app | Python 版が作った SQLite・settings.json の中身と 1 バイトずつ照合。2 台同時保存・古いロック・届かない共有も |
+| 3 web | 31 本の API を Python 版の試験と同じ順に呼び、応答を照合。Service の一連の操作も Python 版の出力と照合 |
+| 4 io・symnavi | 取り込み・出力を照合。データ更新は SymNavi の代わり（偽の DDE）で、命令の並び・文言・残るファイルまで Python 版と照合 |
+| 5 仕上げ | 1 つの exe（デスクトップ版・ブラウザ版・stop・移行・照合の道具）。bat・vbs は exe を呼ぶ。Windows の CI で Python を PATH から外して exe を起動して確認 |
+
+Python 版の試験 129 件は、すべて Rust の試験に移した（`crates/actuals/tests`。Python 版の `test_bridge.py` は
+標準入出力のやりとりを試すものだったので、同じ約束（同時に動かない・後から開ける・版の番号）を `entry_cases.rs` と `desktop_smoke.ps1` で確かめる）。
+Python 版の出力は `crates/actuals/tests/reference` に正解として残した（作り方はそこの README）。
+
+### 移さなかったもの（このツールでは通らない道）
+
+- SymNavi の受け取り方の `clipboard`・`compare`・`api_compare`（RNEConverter から写した時のまま残っていた試験用の道）。
+  このツールでは受け取り方は常に既定の `api` で、画面にも設定にも切り替える所が無い。
+- `accdb_to_tsv.vbs`（どこからも呼ばれていなかった）。
+- `tools/make_xls_fixture.py`（試験用の xls を作った道具。xlwt が要る。作った xls は `crates/actuals/tests/fixtures` に残した）と
+  `tools/dump_reference.py`（Python 版の出力を作る道具。Python 版が無くなったので使えない）。
+  `compare_with_vba.py`・`make_golden.py` は exe の `--compare-vba`・`--make-golden` に移した。
+
+### 実機で確かめていただくこと
+
+`docs/03_デスクトップ版.md` の「確かめきれていないこと」。特に **Python の入っていない PC** で Start.vbs から開けることと、
+「データ更新」で SymNavi から取り込めること。

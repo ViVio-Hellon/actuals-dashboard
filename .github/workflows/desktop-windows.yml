@@ -4,7 +4,7 @@
 # 配るときは、ツールのフォルダ（config・Start.vbs・start.bat・stop.bat のある所）の直下に置く。Python は要らない。
 #
 # 確かめること:
-#   - Rust の試験（移植した処理を Python 版の出力と照合する。tools/dump_reference.py で作り直して差が無いことも）
+#   - Rust の試験（受領ブックの正解データ・移行前の Python 版の出力（crates/actuals/tests/reference）と照合する）
 #   - 作った exe を、Python を PATH から外して本当に起動し、画面が届くこと・ポートで待ち受けないこと・
 #     2 回目の起動とブラウザ版が止まること・stop.bat で止まること・止めたら子プロセスも終わること・
 #     ブラウザ版（予備）が 127.0.0.1 で答え、stop.bat で止まること（scripts/desktop_smoke.ps1）
@@ -21,29 +21,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # 各ラインPCと同じく、標準ライブラリだけ（pip で何も入れない）
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - name: Python の試験
-        env:
-          PYTHONIOENCODING: utf-8
-        run: python -m unittest discover -s tests -t .
-
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
-
-      # Rust 版が照合に使う Python 版の出力を、この PC で作り直す（入れてある正解が古くないこと）
-      - name: Python 版の出力を作り直して差が無いか
-        env:
-          PYTHONIOENCODING: utf-8
-        shell: pwsh
-        run: |
-          python tools/dump_reference.py
-          git diff --exit-code --stat -- crates/actuals/tests/reference
-          if ($LASTEXITCODE -ne 0) { python tools/ref_diff.py; exit 1 }
 
       - name: Rust の試験
         run: cargo test --release --workspace
@@ -56,9 +36,10 @@ jobs:
         shell: pwsh
         run: Copy-Item target/release/ActualsDashboard.exe "倉入実績集計.exe"
 
+      # pwsh（PowerShell 7）で動かす。Windows PowerShell 5 は日本語の名前が化ける
       - name: 作った exe を起動して確かめる（Python を使わない）
-        shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/desktop_smoke.ps1 -Exe "倉入実績集計.exe"
+        shell: pwsh
+        run: ./scripts/desktop_smoke.ps1 -Exe "倉入実績集計.exe"
 
       - uses: actions/upload-artifact@v6
         with:

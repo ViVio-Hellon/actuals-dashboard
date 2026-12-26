@@ -29,7 +29,7 @@ use crate::app::{credentials, paths_check};
 const LOG: &str = "actuals.web";
 
 /// 画面の HTML・CSS・JS（exe に入れる。Python 版と同じファイル）
-pub static STATIC: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../../actuals/web/static");
+pub static STATIC: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/web/static");
 
 /// デスクトップ版の画面の宛先（Windows の WebView2 は http://app.localhost）
 pub const DESKTOP_HOSTS: [&str; 2] = ["app.localhost", "localhost"];

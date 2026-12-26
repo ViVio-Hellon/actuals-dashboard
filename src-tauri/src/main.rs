@@ -212,7 +212,7 @@ fn handle(core: &Shared, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
 }
 
 // ------------------------------------------------------------------
-// 画面から呼ぶもの(`actuals/web/static/js/picker.js`)
+// 画面から呼ぶもの(`crates/actuals/web/static/js/picker.js`)
 // ------------------------------------------------------------------
 /// 「選ぶ…」: Windows 標準のフォルダ・ファイルを選ぶ窓。選んだフルパス(やめたら None)。
 /// `ext` は ".rne" や ".exe" のような拡張子(ファイルの時の絞り込み)。
@@ -399,9 +399,8 @@ fn desktop() {
             let handle = app.handle().clone();
             let started = match entry::desktop_start() {
                 Ok(d) => {
-                    // 画面の「終了」・長く使われない時: 窓を閉じる
+                    // 画面の「終了」: 窓を閉じる。放置では終わらない（ブラウザ版の自動終了は無し。Python 版と同じ）
                     *d.app.on_shutdown.lock().unwrap() = Some(Box::new(move || handle.exit(0)));
-                    d.app.idle_watch();
                     launch_log("中身を起動しました");
                     Core::Running(d)
                 }

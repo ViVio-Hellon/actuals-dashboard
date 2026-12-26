@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "業務画面(Python が返す画面)から呼んでよいもの。フォルダ・ファイルを選ぶ窓(pick_path)だけ",
+  "description": "業務画面(exe の中の画面の API が返す画面)から呼んでよいもの。フォルダ・ファイルを選ぶ窓(pick_path)だけ",
   "windows": ["main"],
   "remote": {
     "urls": ["http://app.localhost/*", "app://localhost/*"]

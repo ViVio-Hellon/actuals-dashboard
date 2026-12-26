@@ -26,6 +26,10 @@ pub enum Cmd {
     Browser { open_browser: bool, port: Option<u16> },
     Stop,
     ImportWorkbook { path: String, with_conditions: bool },
+    /// 旧ツールで集計したブックと突き合わせる（並行運用の確認）
+    CompareVba { path: String },
+    /// 受領ブックから照合用の正解データを作る
+    MakeGolden { src: String, dst: String },
     Help,
 }
 
@@ -36,13 +40,19 @@ pub const USAGE: &str = "使い方:
   倉入実績集計.exe --browser --port 8751    待ち受けるポートを指定
   倉入実績集計.exe --stop                   動いている画面を終了（stop.bat）
   倉入実績集計.exe --import-workbook <旧ブック.xlsm> [--with-conditions]
-                                            旧ブックの DATA・修正シート（・設定シート）を取り込む（移行用）";
+                                            旧ブックの DATA・修正シート（・設定シート）を取り込む（移行用）
+  倉入実績集計.exe --compare-vba <旧ツールで集計したブック.xlsm>
+                                            旧ツールの判定・月集計と突き合わせる（並行運用の確認。差があれば終了コード 1）
+  倉入実績集計.exe --make-golden <受領ブック.xlsm> <出力.json>
+                                            照合用の正解データを作る";
 
 /// 引数を読む。誤りは理由の文
 pub fn parse_args(args: &[String]) -> Result<Cmd, String> {
     let (mut browser, mut no_browser, mut stop, mut with_conditions) = (false, false, false, false);
     let mut port: Option<u16> = None;
     let mut workbook: Option<String> = None;
+    let mut compare: Option<String> = None;
+    let mut golden: Option<(String, String)> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let (key, inline) = match a.split_once('=') {
@@ -62,6 +72,12 @@ pub fn parse_args(args: &[String]) -> Result<Cmd, String> {
                 port = Some(v.trim().parse().map_err(|_| format!("--port の値が不正です: {v}"))?);
             }
             "--import-workbook" => workbook = Some(value("--import-workbook")?),
+            "--compare-vba" => compare = Some(value("--compare-vba")?),
+            "--make-golden" => {
+                let src = value("--make-golden")?;
+                let dst = it.next().cloned().ok_or_else(|| "--make-golden の後に 出力.json がありません".to_string())?;
+                golden = Some((src, dst));
+            }
             "-h" | "--help" | "/?" => return Ok(Cmd::Help),
             other => return Err(format!("知らない指定です: {other}")),
         }
@@ -71,6 +87,12 @@ pub fn parse_args(args: &[String]) -> Result<Cmd, String> {
     }
     if let Some(path) = workbook {
         return Ok(Cmd::ImportWorkbook { path, with_conditions });
+    }
+    if let Some(path) = compare {
+        return Ok(Cmd::CompareVba { path });
+    }
+    if let Some((src, dst)) = golden {
+        return Ok(Cmd::MakeGolden { src, dst });
     }
     // --no-browser / --port はブラウザ版の指定（Python 版 start_app.py の引数のまま使えるように）
     if browser || no_browser || port.is_some() {
@@ -88,9 +110,34 @@ fn setup_logs(paths: &Paths, console: bool) {
 
 /// デスクトップ版以外のモード（Python 版 main.py の main）。戻り値は終了コード
 pub fn run(cmd: &Cmd, argv: &[String], console: bool) -> i32 {
-    if *cmd == Cmd::Help {
-        println!("{USAGE}");
-        return 0;
+    match cmd {
+        Cmd::Help => {
+            println!("{USAGE}");
+            return 0;
+        }
+        // 照合の道具（ログは書かない。Python 版 tools/*.py と同じ）
+        Cmd::CompareVba { path } => {
+            return match crate::tools::compare_vba(std::path::Path::new(path), &mut std::io::stdout()) {
+                Ok(rc) => rc,
+                Err(e) => {
+                    eprintln!("{}: {}", e.type_name(), e.message);
+                    2
+                }
+            };
+        }
+        Cmd::MakeGolden { src, dst } => {
+            return match crate::tools::make_golden(std::path::Path::new(src), std::path::Path::new(dst)) {
+                Ok(line) => {
+                    println!("{line}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{}: {}", e.type_name(), e.message);
+                    2
+                }
+            };
+        }
+        _ => {}
     }
     let paths = Paths::default_paths();
     setup_logs(&paths, console);
@@ -127,7 +174,7 @@ pub fn run(cmd: &Cmd, argv: &[String], console: bool) -> i32 {
             }
         }
         Cmd::Browser { open_browser, port } => web::serve::serve(&paths, web::serve::ServeOpts { open_browser: *open_browser, port: *port, ready: None }),
-        Cmd::Desktop | Cmd::Help => 0,
+        _ => 0,
     };
     logsetup::stopped(rc, "");
     rc
