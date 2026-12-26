@@ -333,7 +333,7 @@ impl Settings {
             std::fs::create_dir_all(self.file.parent().unwrap())?;
             let name = self.file.file_name().unwrap().to_string_lossy().to_string();
             let tmp = self.file.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-            std::fs::write(&tmp, pyjson::dumps_indent(&J::Object(cur.clone()), 2))?;
+            std::fs::write(&tmp, pyjson::text_mode(&pyjson::dumps_indent(&J::Object(cur.clone()), 2)))?;
             std::fs::rename(&tmp, &self.file)
         };
         write().map_err(|e| {

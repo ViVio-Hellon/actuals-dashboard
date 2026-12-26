@@ -5,3 +5,4 @@
 //! 旧ブックの結果と 1 件もずれないことを最優先にする（tests/ が受領ブックの保存値と Python 版の出力で照合する）。
 pub mod app;
 pub mod core;
+pub mod io;

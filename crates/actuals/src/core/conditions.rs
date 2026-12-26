@@ -172,6 +172,21 @@ fn s_or(v: Option<&J>, d: &str) -> String {
 }
 
 impl ConditionSet {
+    /// Python 版の ConditionSet(rows=…) と同じ既定値
+    pub fn new(rows: Vec<CondRow>) -> ConditionSet {
+        ConditionSet {
+            rows,
+            basis_main: "ｵｰﾀﾞｰ".into(),
+            basis_not: "ｵｰﾀﾞｰ".into(),
+            rule_not_material: RULE_NOT_MATERIAL[0].0.into(),
+            rule_not_hit: RULE_NOT_HIT[0].0.into(),
+            order: (1..=GROUP_COUNT).collect(),
+            rev: 0,
+            updated_at: String::new(),
+            updated_by: String::new(),
+        }
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.rows.iter().map(|r| r.name()).collect()
     }

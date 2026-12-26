@@ -53,13 +53,18 @@ pub fn now_text() -> String {
     Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
-fn err_name(e: &std::io::Error) -> &'static str {
+pub fn err_name(e: &std::io::Error) -> &'static str {
     match e.kind() {
         std::io::ErrorKind::NotFound => "FileNotFoundError",
         std::io::ErrorKind::PermissionDenied => "PermissionError",
         std::io::ErrorKind::AlreadyExists => "FileExistsError",
         _ => "OSError",
     }
+}
+
+/// Python の st_mtime_ns
+pub fn mtime_ns(m: &std::fs::Metadata) -> i128 {
+    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos() as i128).unwrap_or(0)
 }
 
 pub type Schema = fn(&Connection) -> Result<()>;

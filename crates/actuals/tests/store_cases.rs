@@ -318,7 +318,9 @@ fn test_settings_file_same_as_python() {
     s1.save(&changes(&[("shared_dir", r"\\srv\share\actuals")]), &s1.revision()).unwrap();
     let got = std::fs::read_to_string(e.tool.join("settings.json")).unwrap();
     let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/reference/settings_saved.json")).unwrap();
-    assert_eq!(got, want.trim_end_matches('\n'));
+    // 正解は改行を \n にそろえて置いてある（Python 版は Windows では \r\n で書く。Rust 版も同じ）
+    let want = want.trim_end_matches(['\r', '\n']).replace("\r\n", "\n");
+    assert_eq!(got, if cfg!(windows) { want.replace('\n', "\r\n") } else { want });
     let _ = &e.t;
 }
 

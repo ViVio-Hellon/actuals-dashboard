@@ -26,6 +26,8 @@ pub enum Kind {
     PathInputError,
     /// 取り込む表の誤り（422）
     ImportError,
+    /// 取り込み元のファイルの誤り（無い・壊れている・表が無い）
+    SourceError,
     /// 値の誤り（Python の ValueError）
     ValueError,
     /// それ以外（ファイル・SQLite・思わぬ失敗）
@@ -80,6 +82,7 @@ impl AppError {
             Kind::Conflict => "Conflict".into(),
             Kind::SharedBusy => "SharedBusy".into(),
             Kind::SharedUnreachable => "SharedUnreachable".into(),
+            Kind::SourceError => "SourceError".into(),
             Kind::SettingsError => "SettingsError".into(),
             Kind::SettingsInputError => "SettingsInputError".into(),
             Kind::PathInputError => "PathInputError".into(),
@@ -91,7 +94,8 @@ impl AppError {
 
     /// 業務上ありうる断りか（Python 版 service の logsetup.expected_errors と同じ並び）
     pub fn expected(&self) -> bool {
-        !matches!(self.kind, Kind::Internal(_))
+        // ConditionError・ValueError は Python 版でも並びに無い（ERROR として残る）
+        !matches!(self.kind, Kind::Internal(_) | Kind::ConditionError | Kind::ValueError)
     }
 }
 

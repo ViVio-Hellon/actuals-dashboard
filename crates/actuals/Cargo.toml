@@ -18,3 +18,5 @@ sha1 = "0.10"
 rand = "0.8"
 gethostname = "0.5"
 glob = "0.3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+roxmltree = "0.20"

@@ -218,7 +218,7 @@ fn test_error_record_has_everything() {
 #[test]
 fn test_expected_rejection_is_warning() {
     let e = LogEnv::new();
-    let r: Result<(), AppError> = L::timed("条件表の保存", L::Timed::default(), |_| Err(AppError::new(Kind::ConditionError, "入力に誤りがあります")));
+    let r: Result<(), AppError> = L::timed("条件表の保存", L::Timed::default(), |_| Err(AppError::new(Kind::UserError, "入力に誤りがあります")));
     assert!(r.is_err());
     flush();
     let ev = events(&e.out);

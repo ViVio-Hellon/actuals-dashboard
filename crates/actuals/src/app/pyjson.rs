@@ -143,3 +143,8 @@ mod tests {
                    "{\n  \"x\": 1,\n  \"y\": [],\n  \"z\": {\n    \"k\": 1e+16\n  }\n}");
     }
 }
+
+/// Python の文字モードの書き込み（open(..., "w") / write_text）と同じ改行。Windows では \n を \r\n にする
+pub fn text_mode(s: &str) -> String {
+    if cfg!(windows) { s.replace('\n', "\r\n") } else { s.to_string() }
+}

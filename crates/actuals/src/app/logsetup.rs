@@ -228,7 +228,7 @@ fn write_line(name_of: fn(&str, NaiveDate) -> String, day: NaiveDate, text: &str
         let d = tool_dir(&base);
         let r = std::fs::create_dir_all(&d).and_then(|_| {
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(d.join(name_of(&pc, day)))?;
-            f.write_all(text.as_bytes())
+            f.write_all(pyjson::text_mode(&text).as_bytes())
         });
         let mut st = WRITER.st.lock().unwrap();
         match r {

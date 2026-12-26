@@ -6,6 +6,7 @@ crates/actuals/tests/reference/ に書く:
   core.json           … VBA 互換の関数・条件表・ロットごとの判定（経過つき）・月／年の集計・明細・グラフの描画計画
   stored_lot.json     … 共有の蓄積に入れるロットの JSON（Rust 版も 1 文字も違えずに書く）
   settings_saved.json … 設定を保存した時の settings.json
+  io.json             … 取り込み（xls・貼り付け・.sqlite3）と CSV の書き出しの結果
 """
 import json
 import sys
@@ -147,12 +148,53 @@ def store_files():
         from actuals.settings import Paths, Settings
         s = Settings(Paths(tmp / "pc1"))
         s.save({"shared_dir": r"\\srv\share\actuals"}, s.revision())
-        (OUT / "settings_saved.json").write_bytes((tmp / "tool" / "settings.json").read_bytes())
+        # Windows の Python は改行を \r\n で書く。正解は \n にそろえて置く（Rust 版の試験は OS に合わせて比べる）
+        (OUT / "settings_saved.json").write_bytes((tmp / "tool" / "settings.json").read_bytes().replace(b"\r\n", b"\n"))
     finally:
         if old is None:
             os.environ.pop("ACTUALS_TOOL_CONFIG", None)
         else:
             os.environ["ACTUALS_TOOL_CONFIG"] = old
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+PASTE = ("\ufeffﾛｯﾄ番号\t実績_倉入重量\t備考\t\n"
+         "L001\t1,234\t\"改行\nを含む\"\t\n"
+         "\t\t\t\n"
+         "L002\t0012\t\"引用\"\"符\"後ろ\t余り\textra\r\n"
+         "L003\r\n  \t \n")
+
+
+def io_files(g):
+    import shutil
+    import tempfile
+    from actuals import export, source
+    from actuals.vendor.xls_reader import _excel_date, _num_text, read_xls
+    from tests.helpers import write_source
+    fx = ROOT / "crates" / "actuals" / "tests" / "fixtures" / "symnavi_page1.xls"
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        name, lines = read_xls(fx)
+        hx, rx = source.read_xls_bytes(fx.read_bytes(), tmp / "up")
+        tsv = "\n".join("\t".join(r) for r in lines[:120])     # xls の中身を Excel から貼った時と同じ文字
+        hp, rp = source.parse_pasted(tsv)
+        hq, rq = source.parse_pasted(PASTE)
+        db = write_source(tmp / "KURAIRE.sqlite3", g["header"], g["rows"][:50])
+        sq = source.read_sqlite(db, tmp / "cache")
+        rows = [[r.get(h) for h in ("ﾛｯﾄ番号", "実績_倉入重量", "VC")] for r in g["rows"][:5]]
+        rows += [["0123", 1.5, None], ["a,b", True, 'q"'], ["00", "0", 100.0]]
+        p = export.write_csv(tmp / "out", "月集計 2022/06", ["ロット", "重量", "VC"], rows)
+        csv_text = p.read_bytes().decode("utf-8")
+        dates = [0, 1, 44713.65, 44713.999994, 44713.5000058, 44714.0, 59.5, 60, 61, 2958465.9999]
+        nums = [0, 12, -3, 0.1 + 0.2, 1e15, 1e16, 123456789.123456789, -0.000012345, 2.5]
+        return {"xls": {"sheet": name, "rows": lines}, "xls_bytes": {"header": hx, "rows": rx},
+                "paste_xls": {"header": hp, "rows": rp}, "paste": {"header": hq, "rows": rq},
+                "sqlite": {"columns": sq["columns"], "rows": sq["rows"], "meta": {k: v for k, v in sq["meta"].items() if k != "generated_at"},
+                           "table": sq["table"]},
+                "csv": {"rows": rows, "text": csv_text, "name": p.name.rsplit("_", 2)[0],
+                        "safe": [export.safe_name(x) for x in ("a/b:c", "  空白  の 名前 ", "__x__", 'q"<>|*?')]},
+                "excel_date": [[v, _excel_date(v)] for v in dates], "num_text": [[v, _num_text(v)] for v in nums]}
+    finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -173,6 +215,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "core.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
     store_files()
+    (OUT / "io.json").write_bytes(json.dumps(io_files(g), ensure_ascii=False, indent=1).encode("utf-8"))   # どの OS でも \n
     print("written", OUT)
 
 
