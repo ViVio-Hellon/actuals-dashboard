@@ -299,3 +299,86 @@ fn screen_order_is_saved() {
     svc.save_conditions(&d).unwrap();
     assert_eq!(svc.master().conditions().unwrap().order[0], 14);
 }
+
+// ---------------------------------------------------------------- データ更新（Python 版 test_paths.py の DataUpdate）
+fn update_home(tag: &str, cred: bool) -> (Home, PathBuf, PathBuf) {
+    let h = Home::new(tag);
+    let rne = h.tmp.0.join("梱包実績(当月_倉入れ日付順).RNE");
+    std::fs::write(&rne, "x").unwrap();
+    let exe = h.tmp.0.join("SymNavi.exe");
+    std::fs::write(&exe, "x").unwrap();
+    h.settings(json!({"shared_dir": h.tmp.0.join("share").to_string_lossy(), "rne_path": rne.to_string_lossy(),
+                      "symnavi_exe": exe.to_string_lossy(), "work_dir": h.tmp.0.join("work").to_string_lossy()}));
+    if cred {
+        actuals::app::credentials::save(&Paths::new(&h.home), "u", "p").unwrap();
+    }
+    (h, rne, exe)
+}
+
+fn wait_done(svc: &Service) {
+    for _ in 0..100 {
+        if !svc.rne.status()["ok"].is_null() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn update_extracts_and_imports() {
+    let _g = one();
+    let (h, rne, exe) = update_home("up1", true);
+    let svc = std::sync::Arc::new(h.svc());
+    let seen: std::sync::Arc<Mutex<Option<J>>> = Default::default();
+    let (seen2, g) = (seen.clone(), golden());
+    *svc.extract.lock().unwrap() = Some(std::sync::Arc::new(move |o: &actuals::app::symnavi::ExtractOptions, report: actuals::app::runner::Report| {
+        *seen2.lock().unwrap() = Some(json!({"rne": o.rne, "exe": o.exe, "server": o.server, "cred": {"id": o.cred.id, "pass": o.cred.pass}}));
+        report(Some(0.5), "SymNavi の結果を読み込んでいます");
+        Ok((header(&g), rows(&g, 0, 50)))
+    }));
+    svc.run_update().unwrap();
+    wait_done(&svc);
+    let st = svc.rne.status();
+    assert_eq!(st["ok"], json!(true), "{}", st["message"]);
+    assert_eq!(seen.lock().unwrap().clone().unwrap(),
+               json!({"rne": rne, "exe": exe.to_string_lossy(), "server": "NlmFaNgyNavd", "cred": {"id": "u", "pass": "p"}}));
+    let sum = svc.history().summary().unwrap();
+    assert_eq!(sum["lots"], json!(50));
+    assert_eq!(sum["last"]["kind"], json!("symnavi"));
+    assert_eq!(st["progress"], json!(100));
+}
+
+#[test]
+fn update_failure_is_reported() {
+    let _g = one();
+    let (h, _, _) = update_home("up2", true);
+    let svc = std::sync::Arc::new(h.svc());
+    *svc.extract.lock().unwrap() = Some(std::sync::Arc::new(|_: &actuals::app::symnavi::ExtractOptions, _: actuals::app::runner::Report| {
+        Err(actuals::app::error::AppError::internal("RuntimeError", "SymNavi の結果が届きません（時間切れ）"))
+    }));
+    svc.run_update().unwrap();
+    wait_done(&svc);
+    let st = svc.rne.status();
+    assert_eq!(st["ok"], json!(false));
+    assert!(st["message"].as_str().unwrap().contains("時間切れ"), "{}", st["message"]);
+    assert_eq!(svc.history().summary().unwrap()["lots"], json!(0));
+}
+
+#[test]
+fn update_refuses_without_settings() {
+    let _g = one();
+    let (h, rne, _) = update_home("up3", false);
+    std::fs::remove_file(&rne).unwrap();
+    let svc = std::sync::Arc::new(h.svc());
+    let e = svc.run_update().unwrap_err();
+    assert!(matches!(e.kind, Kind::UserError));
+    assert!(e.message.contains("RNE ファイルが見つかりません"), "{}", e.message);
+    assert!(e.message.contains("ID・パスワードが未登録"), "{}", e.message);
+}
+
+#[test]
+fn symnavi_defaults_same_as_rneconverter() {
+    let c = actuals::app::symnavi::Config::default();
+    assert_eq!((c.exe.as_str(), c.server.as_str(), c.args.as_str()), (r"C:\NAVICL\bin\SymNavi.exe", "NlmFaNgyNavd", "-d -u"));
+    assert_eq!((c.receive.as_str(), c.dde_client.as_str(), c.save_format.as_str(), c.excel_fallback, c.reuse_session), ("api", "python", "BIFF", true, true));
+}

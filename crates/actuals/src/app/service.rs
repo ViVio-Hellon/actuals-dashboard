@@ -142,7 +142,11 @@ pub struct Service {
     stores: RwLock<Option<Stores>>,
     cache: Mutex<Vec<(RowsKey, Arc<Vec<Row>>)>>,
     import_mu: Mutex<()>,
+    /// 試験用: SymNavi の取り出しを差し替える（Python 版の試験の rne_runner.extract_rows の差し替えにあたる）
+    pub extract: Mutex<Option<Extract>>,
 }
+
+pub type Extract = Arc<dyn Fn(&super::symnavi::ExtractOptions, super::runner::Report) -> Result<(Vec<String>, Vec<Raw>)> + Send + Sync>;
 
 impl Service {
     pub fn new(paths: Paths) -> Service {
@@ -153,6 +157,7 @@ impl Service {
             stores: RwLock::new(None),
             cache: Mutex::new(Vec::new()),
             import_mu: Mutex::new(()),
+            extract: Mutex::new(None),
         };
         svc.open_stores();
         svc
@@ -890,6 +895,7 @@ impl Service {
             result_wait_sec: num("result_wait_sec", 120), cscript_path: sv("cscript_path"),
         };
         let me = self.clone();
+        let extract = self.extract.lock().unwrap().clone();
         let job: super::runner::Job = Box::new(move |report| {
             let rne_name = opts.rne.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let files = vec![opts.rne.to_string_lossy().to_string(), opts.exe.clone(), opts.work.to_string_lossy().to_string()];
@@ -897,7 +903,10 @@ impl Service {
             let me2 = me.clone();
             let cancelled = move |_: &AppError| me2.rne.cancelled();
             let got = logsetup::timed("SymNavi で RNE を実行して取り出す", logsetup::Timed { files, fields, expected: Some(&cancelled), ..Default::default() }, |fr| {
-                let got = super::symnavi::extract_rows(&opts, report.clone())?;
+                let got = match &extract {
+                    Some(f) => f(&opts, report.clone())?,
+                    None => super::symnavi::extract_rows(&opts, report.clone())?,
+                };
                 fr.note("rows", json!(got.1.len()));
                 Ok(got)
             })?;
