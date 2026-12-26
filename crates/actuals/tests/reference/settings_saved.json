@@ -1,0 +1,15 @@
+{
+  "shared_dir": "\\\\srv\\share\\actuals",
+  "rne_path": "",
+  "symnavi_exe": "C:\\NAVICL\\bin\\SymNavi.exe",
+  "symnavi_server": "NlmFaNgyNavd",
+  "conditions_export_dir": "",
+  "export_dir": "{DATA}/export",
+  "log_dir": "",
+  "work_dir": "{DATA}/work",
+  "startup_wait_sec": 20,
+  "result_wait_sec": 120,
+  "cscript_path": "C:\\Windows\\System32\\cscript.exe",
+  "lock_wait_sec": 10,
+  "log_keep_days": 90
+}

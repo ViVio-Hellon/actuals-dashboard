@@ -1,0 +1,3 @@
+# Rust 版の試験が 1 文字ずつ比べる正解（Windows の取り出しでも改行を変えない）
+crates/actuals/tests/reference/* -text
+crates/actuals/tests/fixtures/* -text

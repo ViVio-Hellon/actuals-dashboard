@@ -39,6 +39,28 @@ pub const SLOW_STEPS: [(f64, &str); 3] = [(30.0, "30秒以上"), (10.0, "10秒�
 pub const LONG_FIRST: f64 = 30.0;
 pub const LONG_EVERY: f64 = 600.0;
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
+
+/// 処理時間の分け方と見張りの間隔（試験で短くする。Python 版の試験がモジュールの値を替えるのと同じ）
+pub struct Tune {
+    pub slow_steps: Vec<(f64, &'static str)>,
+    pub long_first: f64,
+    pub watch_interval: Duration,
+}
+
+static TUNE: Lazy<Mutex<Tune>> =
+    Lazy::new(|| Mutex::new(Tune { slow_steps: SLOW_STEPS.to_vec(), long_first: LONG_FIRST, watch_interval: WATCH_INTERVAL }));
+
+pub fn tune(f: impl FnOnce(&mut Tune)) {
+    f(&mut TUNE.lock().unwrap());
+}
+
+pub fn reset_tune() {
+    tune(|t| {
+        t.slow_steps = SLOW_STEPS.to_vec();
+        t.long_first = LONG_FIRST;
+        t.watch_interval = WATCH_INTERVAL;
+    });
+}
 const RETRY_SECONDS: f64 = 300.0;
 const QUEUE_MAX: usize = 20000;
 
@@ -520,7 +542,8 @@ pub fn using(path: impl AsRef<Path>) {
 }
 
 pub fn slow_label(seconds: f64) -> &'static str {
-    for (limit, label) in SLOW_STEPS {
+    let steps = TUNE.lock().unwrap().slow_steps.clone();
+    for (limit, label) in steps {
         if seconds >= limit {
             return label;
         }
@@ -587,7 +610,7 @@ pub fn timed<T>(name: &str, opts: Timed, f: impl FnOnce(&Frame) -> Result<T, App
         started: Local::now(),
         thread: thread_name(),
         op: current_operation(),
-        inner: Mutex::new(FrameInner { files: opts.files.iter().filter(|f| !f.is_empty()).cloned().collect(), result: Map::new(), count: None, next_warn: LONG_FIRST }),
+        inner: Mutex::new(FrameInner { files: opts.files.iter().filter(|f| !f.is_empty()).cloned().collect(), result: Map::new(), count: None, next_warn: TUNE.lock().unwrap().long_first }),
     });
     let id = FRAME_NO.fetch_add(1, Ordering::Relaxed);
     STACK.with(|s| s.borrow_mut().push(fr.clone()));
@@ -763,7 +786,7 @@ pub fn record_error(e: &AppError, place: &str) -> String {
     for x in recent {
         lines.push(format!("    {}", py_str(x)));
     }
-    let tb = format!("{}: {}\n{}", e.type_name(), e.message, e.trace);
+    let tb = format!("Traceback（発生箇所）:\n{}\n{}: {}", e.trace, e.type_name(), e.message);
     lines.push(tb.trim_end().to_string());
     let mut m = ctx;
     m.insert("ref".into(), json!(r));
@@ -831,7 +854,8 @@ pub fn at_exit() {
 // ---------------------------------------------------------------- 見張り（終わらない処理）
 fn watch() {
     loop {
-        std::thread::sleep(WATCH_INTERVAL);
+        let iv = TUNE.lock().unwrap().watch_interval;
+        std::thread::sleep(iv);
         let frames: Vec<Arc<Frame>> = ACTIVE.lock().unwrap().values().cloned().collect();
         for fr in frames {
             let secs = fr.elapsed();

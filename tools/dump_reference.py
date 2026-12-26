@@ -3,7 +3,9 @@
     python tools/dump_reference.py
 
 crates/actuals/tests/reference/ に書く:
-  core.json  … VBA 互換の関数・条件表・ロットごとの判定（経過つき）・月／年の集計・明細・グラフの描画計画
+  core.json           … VBA 互換の関数・条件表・ロットごとの判定（経過つき）・月／年の集計・明細・グラフの描画計画
+  stored_lot.json     … 共有の蓄積に入れるロットの JSON（Rust 版も 1 文字も違えずに書く）
+  settings_saved.json … 設定を保存した時の settings.json
 """
 import json
 import sys
@@ -130,6 +132,30 @@ def aggregates(rows, cs, overrides, y, m):
     return out
 
 
+def store_files():
+    import os
+    import shutil
+    import tempfile
+    from actuals.stores import _dumps
+    g = json.loads((ROOT / "tests" / "fixtures" / "golden_202206.json").read_text(encoding="utf-8"))
+    r = g["rows"][0]
+    (OUT / "stored_lot.json").write_text(_dumps({k: r.get(k) for k in g["header"]}), encoding="utf-8")
+    tmp = Path(tempfile.mkdtemp())
+    old = os.environ.get("ACTUALS_TOOL_CONFIG")
+    os.environ["ACTUALS_TOOL_CONFIG"] = str(tmp / "tool")
+    try:
+        from actuals.settings import Paths, Settings
+        s = Settings(Paths(tmp / "pc1"))
+        s.save({"shared_dir": r"\\srv\share\actuals"}, s.revision())
+        (OUT / "settings_saved.json").write_bytes((tmp / "tool" / "settings.json").read_bytes())
+    finally:
+        if old is None:
+            os.environ.pop("ACTUALS_TOOL_CONFIG", None)
+        else:
+            os.environ["ACTUALS_TOOL_CONFIG"] = old
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     g = json.loads((ROOT / "tests" / "fixtures" / "golden_202206.json").read_text(encoding="utf-8"))
     vba_cs = ConditionSet.from_dict(g["conditions"])
@@ -146,7 +172,8 @@ def main():
         out["agg"][name] = aggregates(raw_rows(g), sets[name], g["overrides"] if name == "vba" else {}, 2022, 6)
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "core.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
-    print("written", OUT / "core.json", (OUT / "core.json").stat().st_size)
+    store_files()
+    print("written", OUT)
 
 
 if __name__ == "__main__":
