@@ -232,6 +232,9 @@ def service_scenario(g):
     tmp = Path(tempfile.mkdtemp())
     old = os.environ.get("ACTUALS_TOOL_CONFIG")
     os.environ["ACTUALS_TOOL_CONFIG"] = str(tmp / "tool")
+    # 記録に残る PC・人の名前は、どの PC で作っても同じ正解になるよう決めておく（Rust の試験も同じ名前にする）
+    old_who = {k: os.environ.get(k) for k in ("USERNAME", "USER", "COMPUTERNAME")}
+    os.environ.update({"USERNAME": "試験者", "USER": "試験者", "COMPUTERNAME": "試験PC"})
     steps = []
     try:
         paths = Paths(tmp / "home")
@@ -315,6 +318,11 @@ def service_scenario(g):
             os.environ.pop("ACTUALS_TOOL_CONFIG", None)
         else:
             os.environ["ACTUALS_TOOL_CONFIG"] = old
+        for k, v in old_who.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         shutil.rmtree(tmp, ignore_errors=True)
 
 

@@ -99,6 +99,10 @@ fn test_service_same_as_python() {
     let t = Tmp::new("svc");
     let tmp = t.0.to_string_lossy().to_string();
     std::env::set_var("ACTUALS_TOOL_CONFIG", t.0.join("tool"));
+    // 記録に残る PC・人の名前（tools/dump_reference.py と同じ）
+    for (k, v) in [("USERNAME", "試験者"), ("USER", "試験者"), ("COMPUTERNAME", "試験PC")] {
+        std::env::set_var(k, v);
+    }
     let paths = Paths::new(t.0.join("home"));
     {
         let svc0 = Service::new(paths.clone());

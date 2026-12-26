@@ -36,13 +36,14 @@ pub fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static, timeout
 
 pub fn who() -> Map<String, J> {
     let mut m = Map::new();
-    m.insert("user".into(), json!(logsetup::user_name()));
+    m.insert("user".into(), json!(who_user()));
     m.insert("pc".into(), json!(logsetup::raw_pc_name()));
     m
 }
 
+/// 共有の記録に残す人の名前（Python 版 sharedfile.who と同じ: USERNAME、無ければ USER、無ければ空）
 pub fn who_user() -> String {
-    logsetup::user_name()
+    ["USERNAME", "USER"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).unwrap_or_default()
 }
 
 pub fn who_pc() -> String {

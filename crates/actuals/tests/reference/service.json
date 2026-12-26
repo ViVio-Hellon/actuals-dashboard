@@ -87,7 +87,7 @@
      ],
      "last": {
       "id": 2,
-      "by_user": "",
+      "by_user": "<USER>",
       "by_pc": "<PC>",
       "kind": "paste",
       "source": "Excel から貼付け",
@@ -147,7 +147,7 @@
      "lot": "H3082Q1",
      "grp": 7,
      "reason": "試験で 7 へ",
-     "by_user": "",
+     "by_user": "<USER>",
      "by_pc": "<PC>"
     }
    }
@@ -176,7 +176,7 @@
      "lot": "H3082Q1",
      "grp": 8,
      "reason": "見た上で 8 へ",
-     "by_user": "",
+     "by_user": "<USER>",
      "by_pc": "<PC>"
     }
    }
@@ -168803,7 +168803,7 @@
       "weight": 3680.0,
       "count": 24,
       "reason": "試験の訂正",
-      "by": "<PC>"
+      "by": "<PC> <USER>"
      },
      {
       "lot": "H3082Q1",
@@ -168824,7 +168824,7 @@
       "weight": 3125.0,
       "count": 5,
       "reason": "見た上で 8 へ",
-      "by": "<PC>"
+      "by": "<PC> <USER>"
      }
     ],
     "unclassified_weight": 0
@@ -171684,7 +171684,7 @@
      "lot": "R3380L0",
      "grp": 1,
      "reason": "試験の訂正",
-     "by_user": "",
+     "by_user": "<USER>",
      "by_pc": "<PC>"
     },
     "final": 1,
@@ -172376,7 +172376,7 @@
      "lot": "H3082Q1",
      "grp": 8,
      "reason": "見た上で 8 へ",
-     "by_user": "",
+     "by_user": "<USER>",
      "by_pc": "<PC>"
     },
     "final": 8,
@@ -180284,7 +180284,7 @@
       15
      ],
      "rev": 2,
-     "updated_by": "<PC>"
+     "updated_by": "<PC> <USER>"
     },
     "counts": {},
     "equipment": {
@@ -180640,7 +180640,7 @@
     "warnings": [],
     "audit": [
      {
-      "by": "<PC>",
+      "by": "<PC> <USER>",
       "target": "rev 2",
       "note": "試験で保存"
      }
@@ -181209,7 +181209,7 @@
      "note": "古い版で保存"
     }
    ],
-   "error": "条件表は <TIME> に <PC> が保存しています。最新を読み込んでから、もう一度変更してください。",
+   "error": "条件表は <TIME> に <PC> <USER> が保存しています。最新を読み込んでから、もう一度変更してください。",
    "type": "Conflict"
   },
   {
@@ -215268,7 +215268,7 @@
     "info": {
      "版": "2",
      "保存日時": "<TIME>",
-     "保存した人": "<PC>",
+     "保存した人": "<PC> <USER>",
      "寸法の基準": "ｵｰﾀﾞｰ",
      "除外の寸法の基準": "ｵｰﾀﾞｰ",
      "除外の材質": "材質と比べる（修正版）",
@@ -215380,7 +215380,7 @@
     "imports": [
      {
       "id": 2,
-      "by_user": "",
+      "by_user": "<USER>",
       "by_pc": "<PC>",
       "kind": "paste",
       "source": "Excel から貼付け",
@@ -215395,7 +215395,7 @@
      },
      {
       "id": 1,
-      "by_user": "",
+      "by_user": "<USER>",
       "by_pc": "<PC>",
       "kind": "sqlite",
       "source": "<TMP>/KURAIRE.sqlite3",
@@ -215411,7 +215411,7 @@
     ],
     "last": {
      "id": 2,
-     "by_user": "",
+     "by_user": "<USER>",
      "by_pc": "<PC>",
      "kind": "paste",
      "source": "Excel から貼付け",
