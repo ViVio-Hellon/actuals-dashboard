@@ -7,6 +7,7 @@ crates/actuals/tests/reference/ に書く:
   stored_lot.json     … 共有の蓄積に入れるロットの JSON（Rust 版も 1 文字も違えずに書く）
   settings_saved.json … 設定を保存した時の settings.json
   io.json             … 取り込み（xls・貼り付け・.sqlite3）と CSV の書き出しの結果
+  service.json        … 画面から呼ぶ処理を順に呼んだ結果（Rust 版の試験は同じ順に呼んで比べる）
 """
 import json
 import sys
@@ -198,6 +199,142 @@ def io_files(g):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+VOLATILE = {"at", "updated_at", "generated_at", "pid", "elapsed", "started", "app", "fingerprint"}
+
+
+def norm(v, tmp):
+    """時刻・この試験の一時フォルダなど、毎回変わるものを除く（Rust 版の試験も同じ規則で除く）。"""
+    import re
+    if isinstance(v, dict):
+        return {k: norm(x, tmp) for k, x in v.items() if k not in VOLATILE}
+    if isinstance(v, (list, tuple)):
+        return [norm(x, tmp) for x in v]
+    if isinstance(v, str):
+        from actuals.sharedfile import who
+        w = who()
+        v = v.replace(tmp, "<TMP>").replace("\\", "/")
+        for k, tag in (("pc", "<PC>"), ("user", "<USER>")):     # この PC の名前・人の名前（CI の PC でも同じ正解になるように）
+            if w.get(k):
+                v = v.replace(str(w[k]), tag)
+        v = re.sub(r"_\d{8}_\d{6}(\.csv|\.sqlite3)", r"_<TS>\1", v)
+        return re.sub(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", "<TIME>", v)
+    return v
+
+
+def service_scenario(g):
+    import os
+    import shutil
+    import sqlite3
+    import tempfile
+    from actuals.service import Service, UserError
+    from actuals.settings import Paths
+    from tests.helpers import write_source
+    tmp = Path(tempfile.mkdtemp())
+    old = os.environ.get("ACTUALS_TOOL_CONFIG")
+    os.environ["ACTUALS_TOOL_CONFIG"] = str(tmp / "tool")
+    steps = []
+    try:
+        paths = Paths(tmp / "home")
+        svc0 = Service(paths)
+        svc0.settings.save({"shared_dir": str(tmp / "share"), "export_dir": str(tmp / "out"),
+                            "conditions_export_dir": str(tmp / "cond")}, svc0.settings.revision())
+        svc = Service(paths)
+        src = write_source(tmp / "KURAIRE.sqlite3", g["header"], g["rows"])
+        rows30 = [{k: ("" if v is None else str(v)) for k, v in r.items()} for r in g["rows"][:30]]
+        rows30[3]["実績_倉入重量"] = "4321"
+        paste = "\n".join(["\t".join(g["header"])] + ["\t".join(r[h] for h in g["header"]) for r in rows30])
+        lots = [r["ﾛｯﾄ番号"] for r in g["rows"]]
+
+        def call(name, *args, raw=None):
+            try:
+                res = raw() if raw else getattr(svc, name)(*args)
+                steps.append({"call": name, "args": norm(list(args), str(tmp)), "result": norm(res, str(tmp))})
+                return res
+            except (UserError, ValueError, RuntimeError) as e:
+                steps.append({"call": name, "args": norm(list(args), str(tmp)), "error": norm(str(e), str(tmp)),
+                              "type": type(e).__name__})
+                return None
+
+        call("import_sqlite", str(src))
+        call("import_paste", paste)
+        call("import_overrides", g["overrides"], raw=lambda: svc.master.import_overrides(g["overrides"], "試験の訂正"))
+        st = call("state")
+        y, m = st["default"]["year"], st["default"]["month"]
+        ov_lot = next(iter(g["overrides"]))
+        call("set_override", lots[5], 7, "試験で 7 へ", None)
+        call("set_override", lots[5], 8, "見ていた値が古い", None)
+        call("set_override", lots[5], 8, "見た上で 8 へ", 7)
+        call("set_override", "無いロット", 1, "", None)
+        for cal in ("genba", "taiyo"):
+            call("month", y, m, cal, "all")
+        for sel in (1, 3, 9, 15):
+            call("month", y, m, "genba", sel)
+        call("month", y, m, "xx", "all")
+        call("month", y, m, "genba", 16)
+        call("cell_lots", y, m, "genba", "all", None, None)
+        call("cell_lots", y, m, "genba", "unclassified", None, None)
+        call("cell_lots", y, m, "genba", "3", 5, 2)
+        call("cell_lots", y, m, "taiyo", "1", 10, None)
+        call("year", 2022, "genba")
+        call("year", 2022, "taiyo")
+        call("year", 2021, "genba")
+        rv = call("review", y, m, "genba")
+        un = [x["lot"] for x in rv["unclassified"]][:3]
+        for lot in lots[:4] + [ov_lot, lots[5]] + un:
+            call("lot_detail", lot, "genba")
+        call("lot_detail", lots[7], "taiyo")
+        call("lot_detail", "無いロット", "genba")
+        call("find_lots", "H14")
+        call("find_lots", "  ")
+        cond = call("conditions", y, m, "genba")
+        payload = json.loads(json.dumps(cond["conditions"]))
+        payload["rows"][2]["t_min"] = "5"
+        payload["rows"][2]["mat"] = "A5052*, 61S"
+        payload["rows"][4]["vc"] = "*"
+        payload["rows"][10]["name"] = ""
+        payload["order"] = [3, 1, 2] + list(range(4, 16))
+        call("preview_conditions", payload, y, m, "genba")
+        bad = json.loads(json.dumps(payload))
+        bad["rows"][0]["t_min"] = "abc"
+        call("preview_conditions", bad, y, m, "genba")
+        for lot in lots[:3] + un[:1]:
+            call("try_lot", payload, lot, "genba")
+        call("save_conditions", {**payload, "note": "試験で保存"})
+        call("save_conditions", {**payload, "note": "古い版で保存"})
+        call("month", y, m, "genba", "all")
+        call("export_conditions_db", raw=lambda: _cond_db(tmp / "cond" / Service.COND_EXPORT_NAME))
+        for kind, sel in (("month", "all"), ("detail", "all"), ("detail", 3), ("year", "all")):
+            call("export", kind, y, m, "genba", sel, 2022,
+                 raw=lambda kind=kind, sel=sel: _csv_of(svc.export(kind, y, m, "genba", sel, 2022)))
+        call("export", "bad", y, m, "genba", "all", 2022)
+        call("history_summary")
+        call("run_update")
+        return {"tmp_hint": "<TMP>", "lots": lots[:8], "steps": steps}
+    finally:
+        if old is None:
+            os.environ.pop("ACTUALS_TOOL_CONFIG", None)
+        else:
+            os.environ["ACTUALS_TOOL_CONFIG"] = old
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _csv_of(res):
+    return {**res, "text": Path(res["path"]).read_bytes().decode("utf-8")}
+
+
+def _cond_db(p):
+    import sqlite3
+    con = sqlite3.connect(str(p))
+    try:
+        cols = [r[1] + " " + r[2] for r in con.execute('PRAGMA table_info("条件表")')]
+        rows = [list(r) for r in con.execute('SELECT * FROM "条件表"')]
+        types = [[con.execute(f"SELECT typeof(?)", (v,)).fetchone()[0] for v in r] for r in rows]
+        info = {k: v for k, v in con.execute('SELECT * FROM "情報"') if k != "出力日時"}
+        return {"columns": cols, "rows": rows, "types": types, "info": info}
+    finally:
+        con.close()
+
+
 def main():
     g = json.loads((ROOT / "tests" / "fixtures" / "golden_202206.json").read_text(encoding="utf-8"))
     vba_cs = ConditionSet.from_dict(g["conditions"])
@@ -216,6 +353,7 @@ def main():
     (OUT / "core.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
     store_files()
     (OUT / "io.json").write_bytes(json.dumps(io_files(g), ensure_ascii=False, indent=1).encode("utf-8"))   # どの OS でも \n
+    (OUT / "service.json").write_bytes(json.dumps(service_scenario(g), ensure_ascii=False, indent=1).encode("utf-8"))
     print("written", OUT)
 
 

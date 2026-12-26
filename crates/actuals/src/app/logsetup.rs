@@ -383,6 +383,34 @@ pub struct Record<'a> {
     pub exc: Option<&'a AppError>,
 }
 
+/// ある名前（とその下）のロガーの INFO 以上を、画面の欄にも出す（Python 版の logging.Handler を足すのと同じ）
+pub type Sink = Arc<Mutex<std::collections::VecDeque<String>>>;
+static SINKS: Lazy<Mutex<Vec<(String, Sink, usize)>>> = Lazy::new(|| Mutex::new(Vec::new()));
+
+pub fn add_sink(logger: &str, sink: Sink, maxlen: usize) {
+    SINKS.lock().unwrap().push((logger.to_string(), sink, maxlen));
+}
+
+pub fn remove_sink(sink: &Sink) {
+    SINKS.lock().unwrap().retain(|(_, s, _)| !Arc::ptr_eq(s, sink));
+}
+
+fn to_sinks(level: Level, logger: &str, message: &str) {
+    if level < Level::Info {
+        return;
+    }
+    let sinks = SINKS.lock().unwrap();
+    for (name, sink, maxlen) in sinks.iter() {
+        if logger == name || logger.starts_with(&format!("{name}.")) {
+            let mut q = sink.lock().unwrap();
+            q.push_back(format!("{} {}", Local::now().format("%H:%M:%S"), mask(message)));
+            while q.len() > *maxlen {
+                q.pop_front();
+            }
+        }
+    }
+}
+
 /// 1 件の記録を、動いた記録（.log）と出来事（.jsonl）に書く
 #[track_caller]
 pub fn emit(rec: Record) {
@@ -396,6 +424,7 @@ pub fn emit(rec: Record) {
         eprintln!("{text}");
     }
     put(Item::Text(now.date_naive(), text + "\n"));
+    to_sinks(rec.level, rec.logger, &rec.message);
     if !rec.full {
         let first = mask(&rec.message);
         let first = first.split('\n').next().unwrap_or("");

@@ -8,3 +8,6 @@ pub mod pyjson;
 pub mod settings;
 pub mod sharedfile;
 pub mod stores;
+pub mod runner;
+pub mod service;
+pub mod symnavi;

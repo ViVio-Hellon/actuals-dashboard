@@ -206,7 +206,7 @@ pub fn bar_line(p: BarLine) -> J {
     }
     legend.push(json!({"label": "枚数", "mark": "count", "shape": "line"}));
     json!({
-        "title": p.title, "note": p.note, "viewBox": [0.0, 0.0, W, p.height], "items": items, "legend": legend,
+        "title": p.title, "note": p.note, "viewBox": [0, 0, W, p.height], "items": items, "legend": legend,
         "stacked": use_stacks, "weight_total": round6(p.weights.iter().fold(0.0, |a, b| a + b)),
         "count_total": p.counts.iter().sum::<i64>(),
     })
@@ -342,7 +342,7 @@ fn year_chart(fy: i32, months: &[J], groups: &[J], measure: &str, marks: &HashMa
         let names: Vec<&str> = others.iter().map(|gr| gr["name"].as_str().unwrap_or("")).collect();
         legend.push(json!({"label": format!("その他（{}）", names.join("・")), "mark": OTHER, "shape": "bar"}));
     }
-    json!({"title": format!("{fy}年度 月別（グループ別）"), "viewBox": [0.0, 0.0, W, height], "items": items, "legend": legend,
+    json!({"title": format!("{fy}年度 月別（グループ別）"), "viewBox": [0, 0, W, height], "items": items, "legend": legend,
            "measure": measure, "total": round6(tops.iter().fold(0.0, |a, b| a + b))})
 }
 
