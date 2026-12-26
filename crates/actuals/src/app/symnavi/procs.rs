@@ -8,6 +8,8 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+#[cfg(windows)]
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
@@ -197,6 +199,35 @@ impl Drop for Proc {
     }
 }
 
+/// ツールが起動した子（SymNavi・cscript・PowerShell）を、この exe と一緒に終わるまとまり（ジョブ）に入れる。
+/// exe が × で閉じても、落ちても、タスクマネージャーで止められても、OS がジョブの握りを閉じた時に残りを止める
+/// （JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE。Python 版では外枠が Python をジョブに入れ、その子も入っていた）。
+/// exe 自身は入れない（ブラウザ版が開いたブラウザまで止めないように）。入れられなくても止めない
+#[cfg(windows)]
+pub fn adopt(process: isize) {
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+                                                 SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+    static JOB: OnceLock<isize> = OnceLock::new();
+    let job = *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return 0;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _,
+                                         std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+        if ok == 0 {
+            logsetup::warning(LOG, format!("子プロセスのまとまり（ジョブ）を作れません: {}", std::io::Error::last_os_error()));
+            return 0;
+        }
+        job as isize // 握りは閉じない（exe が終わる時に OS が閉じ、子も止まる）
+    });
+    if job != 0 && unsafe { AssignProcessToJobObject(job as _, process as _) } == 0 {
+        logsetup::warning(LOG, format!("子プロセスをまとまり（ジョブ）に入れられません: {}", std::io::Error::last_os_error()));
+    }
+}
+
 /// コマンドの文字をそのまま渡して起動する（旧 VBA の Shell と同じ書き方）。
 /// 窓は「最小化・フォーカスあり」（vbMinimizedFocus = SW_SHOWMINIMIZED）。SymNavi が確認を出したときに、タスクバーで気づけるように
 pub fn start_minimized(command_line: &str, cwd: Option<&Path>) -> std::io::Result<Proc> {
@@ -217,6 +248,7 @@ pub fn start_minimized(command_line: &str, cwd: Option<&Path>) -> std::io::Resul
             return Err(std::io::Error::last_os_error());
         }
         CloseHandle(pi.hThread);
+        adopt(pi.hProcess as isize);
         register(pi.dwProcessId, "SymNavi");
         Ok(Proc { pid: pi.dwProcessId, handle: pi.hProcess as isize, code: Mutex::new(None) })
     }
@@ -268,6 +300,11 @@ pub fn spawn_piped(program: &str, args: &[String], envs: &[(String, String)], wh
     no_window(&mut c);
     let child = c.spawn()?;
     let pid = child.id();
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        adopt(child.as_raw_handle() as isize);
+    }
     register(pid, what);
     Ok(Running { pid, child })
 }

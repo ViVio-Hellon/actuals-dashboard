@@ -1,14 +1,29 @@
 @echo off
-rem start.bat - diagnostic launcher. Same screen as Start.vbs, but this console stays open for logs.
+rem start.bat - backup / diagnostic launcher: the browser version (127.0.0.1), with this console open for logs.
 rem   start.bat                                   open the browser screen
-rem   start.bat --import-workbook old.xlsm        import DATA / overrides from the old workbook
+rem   start.bat --no-browser                      only start the screen server (open it yourself)
+rem   start.bat --import-workbook old.xlsm        import DATA / overrides from the old workbook (migration)
+rem The normal launcher is Start.vbs (desktop version, no port).
 setlocal
 cd /d "%~dp0"
-set PY=python
-if exist "config\python_path.txt" for /f "usebackq delims=" %%p in ("config\python_path.txt") do set PY=%%p
-rem pythonw.exe has no console; use python.exe next to it so the log is shown
-if /i "%PY:~-11%"=="pythonw.exe" set PY=%PY:~0,-11%python.exe
-"%PY%" start_app.py %*
+call :find_exe
+if not defined EXE (
+  echo The tool exe was not found next to this file.
+  pause
+  exit /b 2
+)
+if "%~1"=="" (
+  "%EXE%" --browser
+) else (
+  "%EXE%" %*
+)
 echo.
 echo exit code: %ERRORLEVEL%
 pause
+exit /b
+
+:find_exe
+set EXE=
+if exist "%~dp0ActualsDashboard.exe" set "EXE=%~dp0ActualsDashboard.exe" & exit /b
+for %%f in ("%~dp0*.exe") do if not defined EXE set "EXE=%%~ff"
+exit /b

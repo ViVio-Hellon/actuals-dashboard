@@ -1,40 +1,49 @@
-//! 倉入実績集計 デスクトップ版の外枠(python-web-tools の外枠と同じ作り)
+//! 倉入実績集計（1 つの exe）。業務の処理も画面の外枠も Rust で、Python は使わない。
 //!
-//! 【役割の分け方】(各言語が得意なことをする)
+//! 【モード】（引数で分ける。詳しくは actuals::entry）
 //!
-//! - **Rust(ここ)**: 窓・Python の起動と見張り・二重起動の防止・終了の確認・
-//!   フォルダ/ファイルを選ぶ窓(Windows 標準)・exe を閉じたら子(SymNavi・Excel)も止める(ジョブ)・起動の記録
-//! - **Python(`bridge.py` 以下)**: 判定・計算・集計・取り込み・SymNavi・ログ(ブラウザ版と同じもの)
-//! - **JS(`actuals/web/static/js`)**: 画面の操作(デスクトップ版のときだけ「選ぶ…」を外枠に頼む)
+//! - 引数なし: **デスクトップ版**（窓。Start.vbs）
+//! - `--browser`: ブラウザ版（予備。127.0.0.1 で待ち受けてブラウザで開く。start.bat）
+//! - `--stop`: 動いている画面を終了（stop.bat）
+//! - `--import-workbook <旧ブック.xlsm>`: 旧ブックからの移行
+//!
+//! 【役割の分け方】
+//!
+//! - **ここ（src-tauri）**: 窓・二重起動の防止・終了の確認・フォルダ/ファイルを選ぶ窓（Windows 標準）・起動の記録
+//! - **crates/actuals**: 判定・計算・集計・取り込み・SymNavi・ログ・画面の API（ブラウザ版と同じもの）
+//! - **JS（crates/actuals/web/static/js）**: 画面の操作（デスクトップ版のときだけ「選ぶ…」を外枠に頼む）
 //!
 //! 【ポートを使わない】
-//! 画面(WebView)は独自の宛先 `app://localhost/`(Windows では `http://app.localhost/`)を読む。
-//! その要求をここで受けて Python の標準入力へ渡す(`bridge.rs`)。127.0.0.1 で待ち受けないので、
+//! 画面（WebView）は独自の宛先 `app://localhost/`（Windows では `http://app.localhost/`）を読む。
+//! その要求をここで受けて、同じプロセスの中で画面の API（actuals::web::handle）に渡す。127.0.0.1 で待ち受けないので、
 //! ポートの取り合い・プロキシ・セキュリティ製品に左右されない。
 //!
 //! 【ブラウザ版と同時に動かさない】
-//! Python(`bridge.py`)がブラウザ版と同じ `web.lock` を取り合う。ブラウザ版が動いていれば
-//! Python は起動せず理由を知らせ、ここが窓にその理由を出す(ブラウザ版には触らない)。
+//! ブラウザ版と同じ `web.lock` を取り合う。ブラウザ版が動いていれば起動せず、窓にその理由を出す（ブラウザ版には触らない）。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod bridge;
 mod pages;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+use actuals::entry::{self, Cmd, Desktop, Fatal};
+use actuals::web::{Req, Resp};
 
 use tauri::http::{Request, Response};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use bridge::{Bridge, Phase};
+/// 本文の上限（壊れた要求で巨大な読み込みをしない。画面の API はさらに小さい上限を持つ）
+const MAX_BODY: usize = 64 * 1024 * 1024;
+const TOO_LARGE_MESSAGE: &str = "64MB を超えるものは渡せません。";
 
-/// 画面の宛先の名前。Python 側の `server.DESKTOP_HOSTS` と揃える
+/// 画面の宛先の名前。actuals::web の `DESKTOP_HOSTS` と揃える
 const SCHEME: &str = "app";
 const TITLE: &str = "倉入実績集計";
 /// ログの決まり(all-tools と同じ): ツール ID のフォルダに、ツール ID で始まり PC 名の入った名前で書く
@@ -56,29 +65,7 @@ fn is_app_url(url: &tauri::Url) -> bool {
     url.as_str().starts_with(&origin())
 }
 
-/// ツール一式のフォルダ(`bridge.py` がある所)。exe はその直下に置く。開発中は上へたどる。
-fn app_root() -> PathBuf {
-    if let Ok(root) = std::env::var("ACTUALS_ROOT") {
-        if !root.trim().is_empty() {
-            return PathBuf::from(root);
-        }
-    }
-    let exe = std::env::current_exe().unwrap_or_default();
-    let mut dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
-    let start = dir.clone();
-    for _ in 0..5 {
-        if dir.join("bridge.py").is_file() {
-            return dir;
-        }
-        match dir.parent() {
-            Some(parent) => dir = parent.to_path_buf(),
-            None => break,
-        }
-    }
-    start
-}
-
-/// この PC のデータの場所(Python の `Paths.default()` と同じ決め方)
+/// この PC のデータの場所（actuals の `Paths::default_paths()` と同じ決め方）
 fn data_root() -> PathBuf {
     if let Ok(dir) = std::env::var("ACTUALS_DASHBOARD_HOME") {
         if !dir.trim().is_empty() {
@@ -93,7 +80,7 @@ fn log_hint() -> String {
     data_root().join("logs").join(TOOL_ID).display().to_string()
 }
 
-/// ファイル名に入れる PC 名(使えない字と空白は `_`。Python の `logsetup.safe` と同じ)
+/// ファイル名に入れる PC 名（使えない字と空白は `_`。actuals の logsetup と同じ）
 fn pc_name() -> String {
     let raw = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
     let raw = if raw.trim().is_empty() {
@@ -111,7 +98,7 @@ fn pc_name() -> String {
 }
 
 /// 起動の記録: `<この PC の logs>\actualsdashboard\actualsdashboard_起動_<PC>_<YYYYMMDD>.log`。
-/// Python が動く前・動けない時のこと(どの Python を使ったか・起動できない理由・終了)はここにしか残らない。
+/// 窓の外枠のこと（起動できない理由・終了）を残す。
 /// 書けなくても止めない。
 fn launch_log(line: &str) {
     let now = chrono::Local::now();
@@ -157,28 +144,32 @@ fn json_error(status: u16, code: &str, message: &str) -> Response<Vec<u8>> {
         .unwrap()
 }
 
-/// 画面からの要求1件を Python へ渡す。
-fn handle(bridge: &Bridge, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+/// 動いている中身。起動できなかった時は理由
+enum Core {
+    Running(Desktop),
+    Failed(Fatal),
+}
+
+type Shared = Arc<Mutex<Option<Core>>>;
+
+fn call(core: &Shared, method: &str, path: &str, query: &str, headers: Vec<(String, String)>, body: Vec<u8>) -> Result<Resp, Option<Fatal>> {
+    let guard = core.lock().unwrap();
+    match guard.as_ref() {
+        Some(Core::Running(d)) => {
+            let app = d.app.clone();
+            drop(guard); // 長い処理の間も他の要求を通す
+            Ok(actuals::web::handle(&app, Req { method: method.into(), path: path.into(), query: query.into(), headers, body }))
+        }
+        Some(Core::Failed(f)) => Err(Some(f.clone())),
+        None => Err(None),
+    }
+}
+
+/// 画面からの要求 1 件を画面の API へ渡す。
+fn handle(core: &Shared, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let uri = request.uri().clone();
     let path = uri.path().to_string();
     let wants_page = request.method() == "GET" && !path.starts_with("/api/") && !path.contains('.');
-
-    if bridge.phase() == Phase::Starting {
-        let limit = if wants_page { Duration::from_millis(400) } else { Duration::from_secs(120) };
-        if !bridge.wait_started(limit) && bridge.phase() == Phase::Starting {
-            return html(200, pages::starting());
-        }
-    }
-    let down = |reason: &str| {
-        if wants_page || path == "/" {
-            html(503, pages::failure(bridge.failure().as_ref(), &bridge.python(), &bridge.stderr_tail(), &log_hint()))
-        } else {
-            json_error(503, "python_down", reason)
-        }
-    };
-    if bridge.phase() != Phase::Started {
-        return down("Python の処理が動いていません。アプリを開き直してください。");
-    }
 
     let host = uri.host().unwrap_or("app.localhost").to_string();
     let mut headers: Vec<(String, String)> = request
@@ -189,11 +180,11 @@ fn handle(bridge: &Bridge, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         .collect();
     headers.push(("Host".into(), host));
 
-    if request.body().len() > bridge::MAX_BODY {
-        return json_error(413, "too_large", bridge::TOO_LARGE_MESSAGE);
+    if request.body().len() > MAX_BODY {
+        return json_error(413, "too_large", TOO_LARGE_MESSAGE);
     }
-
-    match bridge.call(request.method().as_str(), &path, uri.query().unwrap_or(""), headers, request.body()) {
+    let method = request.method().as_str().to_string();
+    match call(core, &method, &path, uri.query().unwrap_or(""), headers, request.into_body()) {
         Ok(reply) if wants_page && (300..400).contains(&reply.status) => {
             let target = reply
                 .headers
@@ -213,7 +204,10 @@ fn handle(bridge: &Bridge, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
             }
             builder.body(reply.body).unwrap_or_else(|_| json_error(500, "bad_reply", "応答を組み立てられませんでした"))
         }
-        Err(reason) => down(&reason),
+        Err(None) if wants_page || path == "/" => html(200, pages::starting()),
+        Err(None) => json_error(503, "starting", "起動しています。しばらくしてからもう一度試してください。"),
+        Err(Some(f)) if wants_page || path == "/" => html(503, pages::failure(Some(&f), &log_hint())),
+        Err(Some(f)) => json_error(503, "not_started", &f.message),
     }
 }
 
@@ -260,7 +254,7 @@ const QUIT_YES: &str = "終了する";
 const QUIT_NO: &str = "やめる";
 
 /// 窓の × / stop.bat の「閉じて」。**画面の「終了」と同じ確認を通る**(データ更新の実行中なら訊く)。
-fn confirm_close(app: AppHandle, bridge: Arc<Bridge>) {
+fn confirm_close(app: AppHandle, core: Shared) {
     if CONFIRMING.swap(true, Ordering::SeqCst) {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.unminimize();
@@ -269,8 +263,17 @@ fn confirm_close(app: AppHandle, bridge: Arc<Bridge>) {
         return;
     }
     thread::spawn(move || {
-        let json = vec![("Content-Type".to_string(), "application/json".to_string())];
-        match bridge.call("POST", "/api/shutdown", "", json.clone(), b"{}") {
+        // 画面の「終了」と同じ道（宛先と合言葉も画面と同じに付ける）
+        let token = match core.lock().unwrap().as_ref() {
+            Some(Core::Running(d)) => d.app.token.clone(),
+            _ => String::new(),
+        };
+        let json = vec![
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("Host".to_string(), "app.localhost".to_string()),
+            ("X-Tool-Token".to_string(), token),
+        ];
+        match call(&core, "POST", "/api/shutdown", "", json.clone(), b"{}".to_vec()) {
             // データ更新の実行中などで断られた(422 / 409)。理由を見せて訊く
             Ok(reply) if reply.status == 422 || reply.status == 409 => {
                 let message = refusal_message(&reply.body);
@@ -282,7 +285,7 @@ fn confirm_close(app: AppHandle, bridge: Arc<Bridge>) {
                     .buttons(MessageDialogButtons::OkCancelCustom(QUIT_YES.into(), QUIT_NO.into()))
                     .blocking_show_with_result();
                 if chose_quit(&answer) {
-                    let _ = bridge.call("POST", "/api/shutdown", "", json, br#"{"force": true}"#);
+                    let _ = call(&core, "POST", "/api/shutdown", "", json, br#"{"force": true}"#.to_vec());
                     exit_soon(app);
                 } else {
                     CONFIRMING.store(false, Ordering::SeqCst);
@@ -322,15 +325,42 @@ fn exit_soon(app: AppHandle) {
     });
 }
 
-fn main() {
-    let root = app_root();
-    let bridge = Bridge::new(root.clone(), bridge::new_token());
-    launch_log(&format!("起動: {TITLE} デスクトップ版 {} ツールのフォルダ {}", env!("CARGO_PKG_VERSION"), root.display()));
+/// 窓の無い exe（windows_subsystem）でも、start.bat・stop.bat の黒い窓に文字を出す
+fn attach_console() {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+}
 
-    let for_protocol = bridge.clone();
-    let for_close = bridge.clone();
-    let for_setup = bridge.clone();
-    let for_exit = bridge.clone();
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = match entry::parse_args(&argv) {
+        Ok(c) => c,
+        Err(e) => {
+            attach_console();
+            eprintln!("{e}\n\n{}", entry::USAGE);
+            std::process::exit(2);
+        }
+    };
+    if cmd != Cmd::Desktop {
+        attach_console();
+        let console = std::io::IsTerminal::is_terminal(&std::io::stdout());
+        let rc = entry::run(&cmd, &argv, console);
+        actuals::app::logsetup::at_exit();
+        std::process::exit(rc);
+    }
+    desktop();
+}
+
+fn desktop() {
+    launch_log(&format!("起動: {TITLE} デスクトップ版 {}", env!("CARGO_PKG_VERSION")));
+    let core: Shared = Arc::new(Mutex::new(None));
+
+    let for_protocol = core.clone();
+    let for_close = core.clone();
+    let for_setup = core.clone();
+    let for_exit = core.clone();
 
     let app = tauri::Builder::default()
         // 2つ目を開こうとしたら、開いている窓を前に出すだけ
@@ -343,8 +373,8 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol(SCHEME, move |_ctx, request, responder| {
-            let bridge = for_protocol.clone();
-            thread::spawn(move || responder.respond(handle(&bridge, request)));
+            let core = for_protocol.clone();
+            thread::spawn(move || responder.respond(handle(&core, request)));
         })
         .invoke_handler(tauri::generate_handler![pick_path])
         .on_window_event(move |window, event| {
@@ -367,22 +397,20 @@ fn main() {
                 }
             }
             let handle = app.handle().clone();
-            for_setup.set_on_quit(move || handle.exit(0));
-            let handle = app.handle().clone();
-            for_setup.set_on_lost(move || {
-                launch_log("Python が途中で止まりました(理由の画面を出します)");
-                if let Some(window) = handle.get_webview_window("main") {
-                    let _ = window.eval("location.reload()");
+            let started = match entry::desktop_start() {
+                Ok(d) => {
+                    // 画面の「終了」・長く使われない時: 窓を閉じる
+                    *d.app.on_shutdown.lock().unwrap() = Some(Box::new(move || handle.exit(0)));
+                    d.app.idle_watch();
+                    launch_log("中身を起動しました");
+                    Core::Running(d)
                 }
-            });
-            let starter = for_setup.clone();
-            thread::spawn(move || {
-                starter.start();
-                match starter.failure() {
-                    Some(f) => launch_log(&format!("起動できません: {} / {} (Python: {})", f.message, f.hint, starter.python())),
-                    None => launch_log(&format!("Python を起動しました: {}", starter.python())),
+                Err(f) => {
+                    launch_log(&format!("起動できません: {} / {}", f.message, f.hint));
+                    Core::Failed(f)
                 }
-            });
+            };
+            *for_setup.lock().unwrap() = Some(started);
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(app_url("/")))
                 .title(TITLE)
@@ -398,8 +426,11 @@ fn main() {
 
     app.run(move |_app, event| {
         if let RunEvent::Exit = event {
-            // 標準入力を閉じて Python に終わってもらう。終わらなければ止める(ジョブで子も止まる)
-            for_exit.shutdown(Duration::from_secs(8));
+            // データ更新の実行中なら中断し（SymNavi・Excel を残さない）、錠を外して終了の記録を残す
+            if let Some(Core::Running(mut d)) = for_exit.lock().unwrap().take() {
+                d.finish();
+            }
+            actuals::app::logsetup::at_exit();
             launch_log("終了しました");
         }
     });

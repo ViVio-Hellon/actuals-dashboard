@@ -440,3 +440,34 @@ fn test_credentials_fallback_to_rneconverter() {
     CR::save(&e.paths, "own", "p2").unwrap();
     assert_eq!(CR::status(&e.paths)["id"], json!("own"));
 }
+
+/// Python 版 test_logs.py の test_import_and_export_are_logged
+#[test]
+fn test_import_and_export_are_logged() {
+    let e = LogEnv::new();
+    std::env::set_var("ACTUALS_TOOL_CONFIG", "{DATA}/config");
+    let home = e.t.0.join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::write(home.join("config").join("settings.json"),
+                   json!({"shared_dir": e.t.0.join("share2").to_string_lossy(), "export_dir": e.t.0.join("out").to_string_lossy()}).to_string()).unwrap();
+    let svc = actuals::app::service::Service::new(Paths::new(&home));
+    let g: J = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/golden_202206.json")).unwrap()).unwrap();
+    let header: Vec<String> = g["header"].as_array().unwrap().iter().map(|h| h.as_str().unwrap().to_string()).collect();
+    let rows: Vec<actuals::core::engine::Raw> = g["rows"].as_array().unwrap()[..30].iter().map(|r| {
+        r.as_object().unwrap().iter().map(|(k, v)| (k.clone(), actuals::core::value::Value::Text(if v.is_null() { String::new() } else { L::py_str(v) }))).collect()
+    }).collect();
+    svc.import_rows(&header, &rows, "paste", "試験").unwrap();
+    let st = svc.state().unwrap();
+    let (y, m) = (st["default"]["year"].as_i64().unwrap() as i32, st["default"]["month"].as_i64().unwrap() as i32);
+    svc.month(y, m, "genba", actuals::app::service::Sel::All).unwrap();
+    svc.export("month", y, m, "genba", actuals::app::service::Sel::All, 0).unwrap();
+    flush();
+    let ev = events(&e.out);
+    let kinds: Vec<(String, String)> = ev.iter().map(|x| (kind(x).to_string(), x.get("process").or_else(|| x.get("what")).and_then(|v| v.as_str()).unwrap_or("").to_string())).collect();
+    assert!(kinds.contains(&("処理開始".into(), "蓄積へ取り込み".into())), "{kinds:?}");
+    assert!(kinds.contains(&("処理終了".into(), "蓄積へ取り込み".into())), "{kinds:?}");
+    let saved: Vec<&J> = ev.iter().filter(|x| kind(x) == "保存").collect();
+    assert!(saved.iter().any(|x| x["what"] == json!("蓄積した実績") && x["count"] == json!(30)), "{saved:?}");
+    assert!(saved.iter().any(|x| x["what"] == json!("CSV（月の集計）") && x["count"].as_i64().unwrap_or(0) > 0), "{saved:?}");
+    assert!(ev.iter().any(|x| kind(x) == "読込" && x["what"].as_str().unwrap_or("").starts_with("集計に使うロット") && x["count"] == json!(30)));
+}

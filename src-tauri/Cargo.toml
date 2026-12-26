@@ -1,9 +1,9 @@
-# デスクトップ版の外枠(Rust/Tauri)。業務の処理は Python(`bridge.py`)が持つ。
-# ここが持つのは: 窓・Python の起動と見張り・二重起動の防止・終了の確認・フォルダを選ぶ窓・起動の記録。
-# 詳しくは docs/03_デスクトップ版.md(python-web-tools と同じ作り)
+# 倉入実績集計の exe（1 つ）。デスクトップ版の窓（Tauri）と、ブラウザ版・stop・移行のモードを持つ。
+# 業務の処理は crates/actuals（同じプロセスの中）。Python は使わない。
+# 詳しくは docs/03_デスクトップ版.md
 [package]
 name = "actuals-dashboard-desktop"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 publish = false
 
@@ -25,3 +25,7 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+actuals = { path = "../crates/actuals" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
