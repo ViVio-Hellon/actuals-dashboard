@@ -8,4 +8,5 @@ pub mod core;
 pub mod entry;
 pub mod io;
 pub mod tools;
+pub mod control;
 pub mod web;

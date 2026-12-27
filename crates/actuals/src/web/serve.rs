@@ -1,4 +1,4 @@
-//! ブラウザ版の起動・待ち受け（Axum、127.0.0.1 だけ）と stop.bat の止め方。Python 版 web/server.py の serve・stop_running を移したもの。
+//! ブラウザ版の起動・待ち受け（Axum、127.0.0.1 のポート 0 だけ）。Python 版 web/server.py の serve・stop_running を移したもの。
 //!
 //! 【多重起動】 web.lock を取れたプロセスだけがサーバーになる。2 つ目の起動は、動いている画面を開いて終わる。
 //!            デスクトップ版が動いていれば、後から開いたブラウザ版が止まる（デスクトップ版には触らない）。
@@ -30,7 +30,7 @@ pub struct Started {
 #[derive(Default)]
 pub struct ServeOpts {
     pub open_browser: bool,
-    /// None = 設定の port から port_retry 個、Some(0) = 空いている番号
+    /// None = ポート 0（OS が割り当てる。いつもこれ）。Some(n) は試験用だけ
     pub port: Option<u16>,
     pub ready: Option<std::sync::mpsc::Sender<Started>>,
 }
@@ -126,7 +126,9 @@ pub fn serve(paths: &Paths, opts: ServeOpts) -> i32 {
         let url = info.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string();
         let held = process::read_json(&paths.runtime().join("web.lock"));
         if held.get("mode").and_then(|m| m.as_str()).unwrap_or(MODE_BROWSER) == MODE_DESKTOP {
-            process::notify("倉入実績集計のデスクトップ版が動いています。ブラウザ版は同時に使えません。デスクトップ版の窓を使うか、閉じてから起動してください。");
+            let m = "倉入実績集計のデスクトップ版が動いています。ブラウザ版は同時に使えません。デスクトップ版の窓を使うか、閉じてから起動してください。";
+            crate::control::emit_error(MODE_BROWSER, "already_running_other_mode", m);
+            process::notify(m);
             return 5;
         }
         let t0 = Instant::now();
@@ -134,7 +136,11 @@ pub fn serve(paths: &Paths, opts: ServeOpts) -> i32 {
             // 本当に前回のツールが動いている。5 秒まで応答を待つ
             if !url.is_empty() && probe(&url, Duration::from_secs(2)).is_some() {
                 logsetup::info(LOG, format!("すでに起動しています。開いている画面を表示します: {url}"));
-                if opts.open_browser {
+                if crate::control::launcher() {
+                    // ランチャーが開く。動いている方の URL と pid を知らせる
+                    let pid = held.get("pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32;
+                    crate::control::emit("ready", MODE_BROWSER, pid, json!({"url": url, "reused": true}));
+                } else if opts.open_browser {
                     process::open_browser(&url);
                 }
                 return 0;
@@ -163,26 +169,19 @@ pub fn serve(paths: &Paths, opts: ServeOpts) -> i32 {
         }
     }
     let app = WebApp::new(paths.clone(), false);
-    let sv = &app.info["server"];
-    let first = opts.port.unwrap_or_else(|| sv["port"].as_u64().unwrap_or(8751) as u16);
-    let tries: Vec<u16> = if opts.port == Some(0) { vec![0] } else {
-        (0..sv["port_retry"].as_u64().unwrap_or(5).max(1) as u16).map(|i| first + i).collect()
-    };
-    let mut listener = None;
-    let mut last_err = String::new();
-    for p in &tries {
-        match std::net::TcpListener::bind(("127.0.0.1", *p)) {
-            Ok(l) => {
-                listener = Some(l);
-                break;
-            }
-            Err(e) => last_err = e.to_string(),
+    app.begin_control();
+    // ポート 0: OS が空いている番号を割り当てる。取ったリスナーをそのまま待ち受けに渡す（固定ポート・次の番号は使わない。
+    // --port は試験用だけ）
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", opts.port.unwrap_or(0))) {
+        Ok(l) => l,
+        Err(e) => {
+            app.finish_control();
+            lock.release();
+            let m = format!("画面用のポートを確保できませんでした: {e}");
+            crate::control::emit_error(MODE_BROWSER, "bind_failed", &m);
+            process::notify(&m);
+            return 4;
         }
-    }
-    let Some(listener) = listener else {
-        lock.release();
-        process::notify(&format!("画面用のポートを確保できませんでした（{}〜{}）: {last_err}", tries[0], tries[tries.len() - 1]));
-        return 4;
     };
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
     app.port.store(port, std::sync::atomic::Ordering::Relaxed);
@@ -197,7 +196,9 @@ pub fn serve(paths: &Paths, opts: ServeOpts) -> i32 {
     let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(4).max_blocking_threads(32).enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
+            app.finish_control();
             lock.release();
+            crate::control::emit_error(MODE_BROWSER, "internal", &format!("画面を始められません: {e}"));
             process::notify(&format!("画面を始められません: {e}"));
             return 4;
         }
@@ -219,10 +220,11 @@ pub fn serve(paths: &Paths, opts: ServeOpts) -> i32 {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
+            app2.ready_browser(&url2);
             if let Some(r) = ready {
                 let _ = r.send(Started { app: app2, url: url2.clone() });
             }
-            if open {
+            if open && !crate::control::launcher() {
                 process::open_browser(&url2);
             }
         });
@@ -239,12 +241,15 @@ pub fn serve(paths: &Paths, opts: ServeOpts) -> i32 {
     if let Err(e) = served {
         logsetup::warning(LOG, format!("画面の待ち受けが止まりました: {e}"));
     }
+    app.finish_control();
     let _ = std::fs::remove_file(&info_file);
     lock.release();
     let reason = app.shutdown_reason.lock().unwrap().clone();
     logsetup::info(LOG, format!("画面を終了しました（{}）", if reason.is_empty() { "停止" } else { &reason }));
     logsetup::set_stop_reason(match reason.as_str() {
-        "user" => "画面の「終了」（stop.bat を含む）",
+        "user" => "画面の「終了」",
+        "stop" => "--stop（stop.bat・ランチャー）",
+        "force" => "--stop --force（強制）",
         "closed" => "画面をすべて閉じた（自動終了）",
         "idle" => "長い時間問い合わせが無い（自動終了）",
         "" => "停止",
@@ -253,109 +258,13 @@ pub fn serve(paths: &Paths, opts: ServeOpts) -> i32 {
     0
 }
 
-// ---------------------------------------------------------------- stop.bat
-/// デスクトップ版を止める。窓に閉じてもらい、終わらなければ強制終了する（SymNavi・Excel も一緒に止まる）
-fn stop_desktop(paths: &Paths, held: &serde_json::Map<String, J>, force_wait: f64) -> i32 {
-    let exe = held.get("exe_pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32;
-    let me = held.get("pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32;
-    let target = if exe != 0 && process::pid_alive(exe) { exe } else { me };
-    println!("デスクトップ版に終了を頼みます（窓の pid {target}）…");
-    process::ask_close(target);
-    let t0 = Instant::now();
-    while t0.elapsed().as_secs_f64() < force_wait {
-        if !process::pid_alive(me) {
-            println!("終了しました。");
-            return 0;
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    println!("{} 秒たっても終わらないため、強制終了します（pid {target}）。", force_wait as i64);
-    process::kill(target);
-    if target != me {
-        process::kill(me);
-    }
-    std::thread::sleep(Duration::from_secs(1));
-    if process::pid_alive(me) {
-        println!("止められませんでした。タスクマネージャーで 倉入実績集計.exe を終了してください。");
-        return 1;
-    }
-    for f in ["server.json", "web.lock"] {
-        let _ = std::fs::remove_file(paths.runtime().join(f));
-    }
-    logsetup::warning(LOG, format!("片付けました。Start.vbs で起動できます（stop.bat: デスクトップ版を強制終了 pid {target}）"));
-    println!("終了しました（強制終了）。片付けました。");
-    0
-}
+// ---------------------------------------------------------------- 止め方
+// --stop は control::stop（連携契約 v1 §6）。止めてよいかは動いている側が決め、--force の時だけ落とす。
 
-/// stop.bat から。まず画面に終了を頼み、応答しない・終わらない時は強制終了してロックを片付ける。
-/// 終了コード: 0 = 止めた（または動いていなかった）、1 = 止められなかった
-pub fn stop_running(paths: &Paths, force_wait: f64) -> i32 {
-    let info_file = paths.runtime().join("server.json");
-    let lock_file = paths.runtime().join("web.lock");
-    let info = process::read_json(&info_file);
-    let mut held = process::read_json(&lock_file);
-    if held.is_empty() {
-        held = info.clone();
-    }
-    let url = info.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string();
-    let pid = held.get("pid").or_else(|| info.get("pid")).and_then(|p| p.as_u64()).unwrap_or(0) as u32;
-    let rec = if held.contains_key("pid") { &held } else { &info };
-    if !process::is_ours(rec) {
-        // 動いていない。番号が残っていても、別のプログラムが同じ番号を使っているだけ（終わらせない）
-        let had = lock_file.exists() || info_file.exists();
-        let _ = std::fs::remove_file(&info_file);
-        let _ = std::fs::remove_file(&lock_file);
-        if had {
-            logsetup::warning(LOG, format!("片付けました。Start.vbs で起動できます（stop.bat: 残っていた web.lock・server.json。pid {pid}）"));
-            println!("倉入実績集計は動いていません。残っていたファイルを片付けました。Start.vbs で起動できます。");
-        } else {
-            println!("倉入実績集計は動いていません。");
-        }
-        return 0;
-    }
-    if held.get("mode").and_then(|m| m.as_str()) == Some(MODE_DESKTOP) {
-        return stop_desktop(paths, &held, force_wait);
-    }
-    let mut asked = false;
-    if !url.is_empty() && probe(&url, Duration::from_secs(2)).is_some() {
-        let base = url.trim_end_matches('/');
-        let page = http_call(base, "GET", "/", &[], b"", Duration::from_secs(3)).map(|(_, b)| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
-        let token = page.split("name=\"app-token\" content=\"").nth(1).and_then(|s| s.split('"').next()).unwrap_or("").to_string();
-        let r = if token.is_empty() { None } else {
-            http_call(base, "POST", "/api/shutdown", &[("Content-Type", "application/json"), ("X-Tool-Token", &token)], b"{\"force\": true}", Duration::from_secs(5))
-        };
-        match r {
-            Some((200, _)) => {
-                asked = true;
-                println!("終了を頼みました。終わるのを待っています…");
-            }
-            other => println!("画面に終了を頼めませんでした（{}）。", other.map(|(s, _)| format!("HTTP {s}")).unwrap_or_else(|| "応答なし".into())),
-        }
-    } else {
-        println!("画面が応答しません。");
-    }
-    if asked {
-        let t0 = Instant::now();
-        while t0.elapsed().as_secs_f64() < force_wait {
-            if !process::pid_alive(pid) {
-                println!("終了しました。");
-                return 0;
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        println!("{} 秒たっても終わらないため、強制終了します（pid {pid}）。", force_wait as i64);
-    } else {
-        println!("強制終了します（pid {pid}）。");
-    }
-    process::kill(pid);
-    std::thread::sleep(Duration::from_secs(1));
-    if process::pid_alive(pid) {
-        println!("止められませんでした。タスクマネージャーで 倉入実績集計.exe を終了してください。");
-        return 1;
-    }
-    let _ = std::fs::remove_file(&info_file);
-    let _ = std::fs::remove_file(&lock_file);
-    logsetup::warning(LOG, format!("片付けました。Start.vbs で起動できます（stop.bat: 強制終了 pid {pid}）"));
-    println!("終了しました（強制終了）。片付けました。Start.vbs で起動できます。");
-    0
+/// --stop（強制しない）。答えの 1 行を標準出力に書き、終了コード（0 / 3 / 1）を返す。gone_sec は終わるのを待つ上限
+pub fn stop_running(paths: &Paths, gone_sec: f64) -> i32 {
+    let times = crate::control::StopTimes { gone: Duration::from_secs_f64(gone_sec.max(1.0)), ..Default::default() };
+    let (line, rc) = crate::control::stop(paths, false, &times);
+    crate::control::out_line(&line);
+    rc
 }

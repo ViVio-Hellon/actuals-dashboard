@@ -910,6 +910,10 @@ impl Service {
                 fr.note("rows", json!(got.1.len()));
                 Ok(got)
             })?;
+            // 中断（画面の「中断」・--stop --force）された後は、取り出した物を取り込まない（途中の物を次の集計に混ぜない）
+            if me.rne.cancelled() {
+                return Err(AppError::internal("Cancelled", "データ更新を中断しました。取り出した物は取り込んでいません。"));
+            }
             report(Some(0.95), &format!("取り込んでいます（{} 行）", crate::core::pyfmt::int_comma(got.1.len() as i64)));
             let res = me.import_rows(&got.0, &got.1, "symnavi", &rne_name)?;
             report(Some(1.0), &format!("{} 件を取り込みました（追加 {}・更新 {}）", crate::core::pyfmt::int_comma(res["rows"].as_i64().unwrap_or(0)), res["added"], res["changed"]));

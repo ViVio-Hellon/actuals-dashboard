@@ -1,7 +1,7 @@
 # 倉入実績集計の処理すべて（Python 版からの移植）。窓を持たないので、ここだけで試験できる。
 [package]
 name = "actuals"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 publish = false
 

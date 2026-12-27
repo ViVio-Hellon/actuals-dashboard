@@ -186,14 +186,18 @@ fn test_start_after_reboot_with_reused_pid() {
 }
 
 #[test]
-fn test_hung_process_is_killed() {
-    // 画面が応答しない（固まった）時は、記録の pid を強制終了してロックを片付ける
+fn test_hung_process_is_not_killed_without_force() {
+    // 連携契約 v1 §6: 答えない（保存していない変更があるか分からない）ときは落とさずに 3。落とすのは --force の時だけ
     let e = env();
     let mut o = other();
     std::thread::sleep(Duration::from_millis(200));
     w(&e.paths, "web.lock", json!({"pid": o.id()}));
     w(&e.paths, "server.json", json!({"url": "http://127.0.0.1:1/", "pid": o.id()}));
-    assert_eq!(serve::stop_running(&e.paths, 1.0), 0);
+    assert_eq!(serve::stop_running(&e.paths, 1.0), 3);
+    assert!(running(&mut o));
+    assert!(e.paths.runtime().join("web.lock").exists());
+    let (line, rc) = actuals::control::stop(&e.paths, true, &Default::default());
+    assert_eq!(rc, 0, "{line}");
     assert!(wait_exit(&mut o, 5).is_some());
     assert!(!e.paths.runtime().join("web.lock").exists());
 }

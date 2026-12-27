@@ -257,12 +257,17 @@ pub fn ask_close(pid: u32) -> bool {
 /// 利用者に知らせる。出力先があれば書くだけ、無ければ（Start.vbs から窓なしで起動）窓で知らせる
 pub fn notify(message: &str) {
     logsetup::error(LOG, message);
+    if crate::control::launcher() {
+        // ランチャー管理下: 窓は出さない（通知は error で済ませている）。標準出力は通知だけなので標準エラーへ
+        crate::control::err_line(message);
+        return;
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Console::GetConsoleWindow;
         let has_console = unsafe { !GetConsoleWindow().is_null() };
         if has_console {
-            println!("{message}");
+            crate::control::out_line(message);
         } else if std::env::var_os("ACTUALS_NO_DIALOG").is_none() {
             use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
             let w = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
@@ -271,7 +276,7 @@ pub fn notify(message: &str) {
         }
     }
     #[cfg(not(windows))]
-    println!("{message}");
+    crate::control::out_line(message);
 }
 
 /// 既定のブラウザで開く（Windows は ShellExecute。Python の webbrowser.open と同じ）

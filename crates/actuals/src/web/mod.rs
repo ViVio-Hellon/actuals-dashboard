@@ -12,9 +12,9 @@ pub mod serve;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use include_dir::{include_dir, Dir};
 use rand::RngCore;
@@ -56,7 +56,7 @@ pub const OPERATIONS: [(&str, &str, &[&str]); 18] = [
     ("/api/shutdown", "ツールの終了", &["force"]),
 ];
 /// 入力のたびに来る確認は、遅い・失敗の時だけ残す
-pub const QUIET_POSTS: [&str; 1] = ["/api/paths/check"];
+pub const QUIET_POSTS: [&str; 3] = ["/api/paths/check", "/api/client/state", "/api/ui"];
 
 fn operation(path: &str) -> Option<(&'static str, &'static [&'static str])> {
     OPERATIONS.iter().find(|(p, _, _)| *p == path).map(|(_, l, k)| (*l, *k))
@@ -240,11 +240,31 @@ fn sel_of(v: Option<&J>) -> Result<Sel> {
 }
 
 // ---------------------------------------------------------------- 画面のサーバー
+/// 画面（タブ・窓）ごとの最後の合図
+#[derive(Clone, Copy)]
+struct Tab {
+    at: f64,
+    /// 利用者が変えて、まだ保存していない
+    dirty: bool,
+    /// 最後の合図のとき裏にあった（ブラウザが休ませるので合図が止まっても閉じたとみなさない）
+    hidden: bool,
+}
+
 struct Seen {
     last_seen: f64,
-    tabs: HashMap<String, f64>,
+    tabs: HashMap<String, Tab>,
     closed_at: Option<f64>,
     last_tick: Option<f64>,
+}
+
+/// 連携契約の状態（control.rs の state.json に書くもの）
+struct Live {
+    url: String,
+    ready: bool,
+    started_at: Instant,
+    stopping: bool,
+    watching: bool,
+    last_written: String,
 }
 
 pub struct WebApp {
@@ -261,14 +281,32 @@ pub struct WebApp {
     pub shutdown_reason: Mutex<String>,
     /// 終わってよい時に呼ぶ（ブラウザ版: 待ち受けを止める。デスクトップ版: 窓を閉じる）
     pub on_shutdown: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// 停止の頼みを照らす合言葉（state.json と同じ）
+    pub nonce: String,
+    /// 契約の試験のときだけ処理中にする（LAUNCHER_CONTRACT_TEST_BUSY）
+    pub test_busy: std::sync::atomic::AtomicBool,
+    inflight: AtomicUsize,
+    live: Mutex<Live>,
 }
 
 pub const CLOSED_GRACE_SEC: f64 = 120.0;
 pub const WATCH_SEC: u64 = 15;
 pub const SLEEP_GAP_SEC: f64 = 90.0;
+/// 表に出ていた画面からの合図がこれだけ途切れたら、その画面は閉じたとみなす（裏の画面は数えない）
+pub const PAGE_LAPSE_SEC: f64 = 180.0;
+/// デスクトップ版: 画面から合図が来なくても、これだけ経てば ready を出す
+const DESKTOP_READY_FALLBACK: Duration = Duration::from_secs(20);
 
 fn chars40(s: &str) -> String {
     s.chars().take(40).collect()
+}
+
+/// 処理中（書き出し・取り込みなど）の間だけ持つ
+pub struct Inflight<'a>(&'a AtomicUsize);
+impl Drop for Inflight<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl WebApp {
@@ -290,16 +328,40 @@ impl WebApp {
             seen: Mutex::new(Seen { last_seen: now(), tabs: HashMap::new(), closed_at: None, last_tick: None }),
             shutdown_reason: Mutex::new(String::new()),
             on_shutdown: Mutex::new(None),
+            nonce: crate::control::random_id(),
+            test_busy: std::sync::atomic::AtomicBool::new(crate::control::test_busy()),
+            inflight: AtomicUsize::new(0),
+            live: Mutex::new(Live { url: String::new(), ready: false, started_at: Instant::now(), stopping: false, watching: false, last_written: String::new() }),
         })
     }
 
+    pub fn mode(&self) -> &'static str {
+        if self.desktop { process::MODE_DESKTOP } else { process::MODE_BROWSER }
+    }
+
     pub fn seen(&self, tab: &str) {
+        self.seen_with(tab, None, None);
+    }
+
+    /// 画面からの合図。dirty・hidden は分かる時だけ（None は前の値のまま）
+    pub fn seen_with(&self, tab: &str, dirty: Option<bool>, hidden: Option<bool>) {
         let n = now();
-        let mut s = self.seen.lock().unwrap();
-        s.last_seen = n;
-        if !tab.is_empty() {
-            s.tabs.insert(chars40(tab), n);
-            s.closed_at = None;
+        {
+            let mut s = self.seen.lock().unwrap();
+            s.last_seen = n;
+            if !tab.is_empty() {
+                let key = chars40(tab);
+                let old = s.tabs.get(&key).copied();
+                s.tabs.insert(key, Tab {
+                    at: n,
+                    dirty: dirty.unwrap_or(old.map(|t| t.dirty).unwrap_or(false)),
+                    hidden: hidden.unwrap_or(old.map(|t| t.hidden).unwrap_or(false)),
+                });
+                s.closed_at = None;
+            }
+        }
+        if self.desktop && !tab.is_empty() {
+            self.ready_desktop_once();
         }
     }
 
@@ -311,8 +373,46 @@ impl WebApp {
         }
     }
 
-    /// 終わる理由（"closed" = 画面をすべて閉じた、"idle" = 長い時間問い合わせが無い）
+    pub fn inflight(&self) -> Inflight<'_> {
+        self.inflight.fetch_add(1, Ordering::SeqCst);
+        Inflight(&self.inflight)
+    }
+
+    /// 終われない理由（処理中・未保存）。無ければ None
+    pub fn busy_reason(&self) -> Option<String> {
+        if self.test_busy.load(Ordering::SeqCst) {
+            return Some("処理中です（契約確認の試験）。終わってから止めてください。".into());
+        }
+        if self.service.rne.running() {
+            return Some("データ更新（SymNavi）の実行中です。終わってから止めてください。".into());
+        }
+        if self.inflight.load(Ordering::SeqCst) > 0 {
+            return Some("処理中です（取り込み・書き出しなど）。終わってから止めてください。".into());
+        }
+        if self.seen.lock().unwrap().tabs.values().any(|t| t.dirty) {
+            return Some("保存していない変更があります。画面で保存するか、変更をやめてから止めてください。".into());
+        }
+        None
+    }
+
+    /// 頼まれて止めてよいか。分からない時も止めてよくない
+    pub fn stop_refusal(&self) -> Option<String> {
+        if let Some(r) = self.busy_reason() {
+            return Some(r);
+        }
+        if self.desktop {
+            let n = now();
+            let s = self.seen.lock().unwrap();
+            if !s.tabs.values().any(|t| t.hidden || n - t.at <= PAGE_LAPSE_SEC) {
+                return Some("画面が答えないため、保存していない変更があるか分かりません。止めませんでした。窓を確かめてください。".into());
+            }
+        }
+        None
+    }
+
+    /// 終わる理由（"closed" = 画面をすべて閉じた、"idle" = 長い時間問い合わせが無い）。処理中・未保存なら終わらない
     pub fn idle_check(&self, n: f64) -> Option<&'static str> {
+        let busy = self.busy_reason().is_some();
         let mut s = self.seen.lock().unwrap();
         if let Some(t) = s.last_tick {
             if n - t > SLEEP_GAP_SEC {
@@ -320,12 +420,25 @@ impl WebApp {
                 if s.closed_at.is_some() {
                     s.closed_at = Some(n);
                 }
+                for tab in s.tabs.values_mut() {
+                    tab.at = n;
+                }
             }
         }
         s.last_tick = Some(n);
-        if self.service.rne.running() {
+        if busy {
             s.last_seen = n;
             return None;
+        }
+        // 表に出ていた画面の合図が 3 分途切れた: 閉じたとみなす（裏の画面・未保存の画面は残す）
+        let before = s.tabs.len();
+        s.tabs.retain(|_, t| t.hidden || t.dirty || n - t.at <= PAGE_LAPSE_SEC);
+        if before > 0 && s.tabs.is_empty() {
+            logsetup::info(LOG, "表に出ていた画面からの合図が 3 分途切れたので、閉じたとみなします");
+            if n - s.last_seen > CLOSED_GRACE_SEC {
+                return Some("closed");
+            }
+            s.closed_at = Some(n);
         }
         if let Some(c) = s.closed_at {
             if s.tabs.is_empty() && n - c > CLOSED_GRACE_SEC && n - s.last_seen > CLOSED_GRACE_SEC {
@@ -367,6 +480,137 @@ impl WebApp {
         });
     }
 
+    // ---------------------------------------------------------------- 連携契約（control.rs）の動いている側
+    /// 起動を始めた（錠を握ったあと）。state.json を書き、停止の頼みを見回る
+    pub fn begin_control(self: &Arc<Self>) {
+        {
+            let mut l = self.live.lock().unwrap();
+            if l.watching {
+                return;
+            }
+            l.watching = true;
+        }
+        let _ = std::fs::remove_file(crate::control::request_file(&self.paths));
+        let _ = std::fs::remove_file(crate::control::reply_file(&self.paths));
+        if self.test_busy.load(Ordering::SeqCst) {
+            logsetup::info(LOG, "試験のため、起動直後から処理中として振る舞います（LAUNCHER_CONTRACT_TEST_BUSY）");
+        }
+        self.write_state();
+        let me = self.clone();
+        std::thread::Builder::new().name("control-watch".into()).spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(300));
+            if me.live.lock().unwrap().stopping {
+                continue;
+            }
+            let fallback = {
+                let l = me.live.lock().unwrap();
+                me.desktop && !l.ready && l.started_at.elapsed() > DESKTOP_READY_FALLBACK
+            };
+            if fallback {
+                me.ready_desktop_once();
+            }
+            me.handle_stop_request();
+            me.write_state();
+        }).ok();
+    }
+
+    /// ブラウザ版: 待ち受けが答えた → ready
+    pub fn ready_browser(&self, url: &str) {
+        {
+            let mut l = self.live.lock().unwrap();
+            l.url = url.into();
+            l.ready = true;
+        }
+        self.write_state();
+        crate::control::emit("ready", process::MODE_BROWSER, std::process::id(), json!({"url": url, "reused": false}));
+    }
+
+    fn ready_desktop_once(&self) {
+        let fire = {
+            let mut l = self.live.lock().unwrap();
+            if l.watching && !l.ready {
+                l.ready = true;
+                true
+            } else {
+                false
+            }
+        };
+        if fire {
+            self.write_state();
+            crate::control::emit("ready", process::MODE_DESKTOP, std::process::id(), json!({"reused": false}));
+        }
+    }
+
+    pub fn state_name(&self) -> &'static str {
+        if !self.live.lock().unwrap().ready { "starting" } else if self.busy_reason().is_some() { "busy" } else { "ready" }
+    }
+
+    fn write_state(&self) {
+        let state = self.state_name();
+        let url = self.live.lock().unwrap().url.clone();
+        let pid = std::process::id();
+        let v = json!({"app_id": APP_ID, "pid": pid, "started": process::proc_started(pid), "mode": self.mode(), "url": url,
+                       "state": state, "nonce": self.nonce, "version": self.info.get("version").cloned().unwrap_or(J::Null)});
+        let text = v.to_string();
+        let mut l = self.live.lock().unwrap();
+        if l.stopping || text == l.last_written {
+            return;
+        }
+        if crate::control::write_json(&crate::control::state_file(&self.paths), &v) {
+            l.last_written = text;
+        }
+    }
+
+    /// 終わるときに state.json を片付ける（この exe が書いたものだけ）
+    pub fn finish_control(&self) {
+        let watching = {
+            let mut l = self.live.lock().unwrap();
+            l.stopping = true;
+            l.watching
+        };
+        if !watching {
+            return;
+        }
+        let f = crate::control::state_file(&self.paths);
+        if let Some(v) = crate::control::read_json(&f) {
+            if v["pid"].as_u64() == Some(std::process::id() as u64) {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+    }
+
+    /// --stop の頼みを 1 件処理する
+    pub fn handle_stop_request(self: &Arc<Self>) {
+        let req_file = crate::control::request_file(&self.paths);
+        let Some(req) = crate::control::read_json(&req_file) else { return };
+        let _ = std::fs::remove_file(&req_file);
+        let id = req["id"].as_str().unwrap_or("").to_string();
+        let force = req["force"].as_bool().unwrap_or(false);
+        let reply = crate::control::reply_file(&self.paths);
+        if req["nonce"].as_str() != Some(self.nonce.as_str()) {
+            crate::control::write_json(&reply, &json!({"id": id, "code": 1, "message": "停止の頼みが、いま動いている倉入実績集計のものではありません。"}));
+            return;
+        }
+        let refusal = if force { None } else { self.stop_refusal() };
+        if let Some(why) = refusal {
+            logsetup::info(LOG, format!("停止の頼みを断りました: {why}"));
+            crate::control::write_json(&reply, &json!({"id": id, "code": 3, "message": why}));
+            return;
+        }
+        if force {
+            if let Some(why) = self.busy_reason() {
+                logsetup::warning(LOG, format!("強制終了の頼みを受けて終わります（{why}）"));
+            } else {
+                logsetup::info(LOG, "強制終了の頼みを受けて終わります");
+            }
+        } else {
+            logsetup::info(LOG, "停止の頼みを受けて終わります");
+        }
+        crate::control::write_json(&reply, &json!({"id": id, "code": 0, "message": "終了します。"}));
+        self.finish_control();
+        self.request_shutdown(if force { "force" } else { "stop" });
+    }
+
     fn host_ok(&self, req: &Req) -> bool {
         let host = req.header("Host").to_lowercase();
         if self.desktop {
@@ -387,7 +631,8 @@ impl WebApp {
                 return Some(Resp::err(403, "token", "画面の有効期限が切れました。ページを再読み込みしてください。", &[("reload", json!(true))]));
             }
         }
-        self.seen(&req.header("X-Tab-Id"));
+        let flag = |h: &str| match req.header(h).as_str() { "1" => Some(true), "0" => Some(false), _ => None };
+        self.seen_with(&req.header("X-Tab-Id"), flag("X-Tab-Dirty"), flag("X-Tab-Hidden"));
         None
     }
 }
@@ -455,6 +700,8 @@ pub fn handle(app: &Arc<WebApp>, req: Req) -> Resp {
             return r;
         }
         let label = operation(&path).map(|o| o.0.to_string()).unwrap_or_else(|| path.clone());
+        // 取り込み・書き出し・保存の間は、--stop に「処理中」と答える
+        let _inflight = (operation(&path).is_some() && path != "/api/shutdown").then(|| app.inflight());
         if path == "/api/import/xls" {
             let q = parse_qs(&req.query);
             let name = q1(&q, "name").unwrap_or_else(|| "SymNavi の xls".into());
@@ -504,13 +751,50 @@ fn static_file(app: &Arc<WebApp>, path: &str) -> Resp {
     let mut body = f.contents().to_vec();
     if name == "index.html" {
         logsetup::info(LOG, format!("画面を開きました（{}）", if app.desktop { "デスクトップ版" } else { "ブラウザ版" }));
-        let s = String::from_utf8_lossy(&body).replace("{{TOKEN}}", &app.token).replace("{{INSTANCE}}", &app.instance)
+        let ui = read_ui(&app.paths);
+        let theme = ui.get("theme").and_then(|v| v.as_str()).map(|t| format!(" data-theme=\"{t}\"")).unwrap_or_default();
+        let ui_attr = J::Object(ui).to_string().replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+        let s = String::from_utf8_lossy(&body).replace("{{THEME_ATTR}}", &theme).replace("{{UI}}", &ui_attr).replace("{{TOKEN}}", &app.token).replace("{{INSTANCE}}", &app.instance)
             .replace("{{VERSION}}", &py_str(&app.info["version"])).replace("{{NAME}}", &py_str(&app.info["display_name"]));
         body = s.into_bytes();
     }
     let csp = format!("default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'{}; frame-ancestors 'none'",
                       if app.desktop { " ipc: http://ipc.localhost" } else { "" });
     Resp::new(200, body, content_type(&name), &[("Content-Security-Policy", csp)])
+}
+
+// ---------------------------------------------------------------- 表示の好み（<データの場所>\runtime\ui.json）
+pub fn ui_file(paths: &Paths) -> std::path::PathBuf {
+    paths.runtime().join("ui.json")
+}
+
+/// 表示の好みの 1 つが正しいか（テーマ: light / dark、暦: 集計の暦）
+fn ui_value_ok(key: &str, v: &J) -> bool {
+    match (key, v.as_str()) {
+        ("theme", Some(t)) => t == "light" || t == "dark",
+        ("cal", Some(c)) => crate::app::service::CALENDARS.iter().any(|(k, _)| *k == c),
+        _ => false,
+    }
+}
+
+/// 読めない・壊れている時は空（既定の表示で起動する）
+pub fn read_ui(paths: &Paths) -> Map<String, J> {
+    let Some(J::Object(m)) = crate::control::read_json(&ui_file(paths)) else { return Map::new() };
+    m.into_iter().filter(|(k, v)| ui_value_ok(k, v)).collect()
+}
+
+fn save_ui(paths: &Paths, d: &Map<String, J>) -> Result<J> {
+    let mut ui = read_ui(paths);
+    for (k, v) in d {
+        if !ui_value_ok(k, v) {
+            return Err(user("表示の設定の値が不正です。"));
+        }
+        ui.insert(k.clone(), v.clone());
+    }
+    if !crate::control::write_json(&ui_file(paths), &J::Object(ui.clone())) {
+        logsetup::warning(LOG, format!("表示の設定を残せませんでした: {}", ui_file(paths).display()));
+    }
+    Ok(J::Object(ui))
 }
 
 /// 設定の画面に出す: どのファイルに保存されるか・最後に書いた時刻（パスワードの中身は出さない）
@@ -662,6 +946,8 @@ fn post(app: &Arc<WebApp>, path: &str, d: &Map<String, J>) -> Result<(u16, J)> {
             };
             ok(json!({"revision": rev, "leftover": leftover}))
         }
+        "/api/ui" => ok(json!({"ui": save_ui(&app.paths, d)?})),
+        "/api/client/state" => ok(json!({"ok": true})), // 合図は guard の seen_with で受け取り済み
         "/api/shutdown" => {
             if svc.rne.running() && !truthy(d.get("force")) {
                 return Err(user("データ更新の実行中です。終わってから終了してください。"));

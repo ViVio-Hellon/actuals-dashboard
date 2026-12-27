@@ -8,6 +8,8 @@
 #   - 作った exe を、Python を PATH から外して本当に起動し、画面が届くこと・ポートで待ち受けないこと・
 #     2 回目の起動とブラウザ版が止まること・stop.bat で止まること・止めたら子プロセスも終わること・
 #     ブラウザ版（予備）が 127.0.0.1 で答え、stop.bat で止まること（scripts/desktop_smoke.ps1）
+#   - 連携契約 v1: 標準出力がパイプと bat で取れること（contract/stdout_probe.ps1）、
+#     契約確認スクリプト（contract/contract_check.ps1。ランチャーの写し）が -Strict で合格すること
 name: デスクトップ版（Windows）
 
 on:
@@ -31,10 +33,29 @@ jobs:
       - name: exe を作る
         run: cargo build --release -p actuals-dashboard-desktop
 
+      # 標準出力がパイプと bat で取れる（連携契約 §2・§8）。exe はツールのフォルダの直下（config\app.json の隣）に置く
+      - name: 標準出力がパイプと bat で取れる（契約 2・8）
+        shell: powershell
+        env:
+          ACTUALS_DASHBOARD_HOME: ${{ runner.temp }}\ad-probe
+        run: |
+          Copy-Item target/release/ActualsDashboard.exe ActualsDashboard.exe
+          powershell -NoProfile -ExecutionPolicy Bypass -File contract/stdout_probe.ps1 -Dir .
+
+      # -Modes は省く（既定で desktop と browser の両方）。-Strict: 確かめていない項目も不合格
+      - name: 連携契約 v1 の確認（デスクトップ版・ブラウザ版、-Strict）
+        shell: powershell
+        env:
+          ACTUALS_DASHBOARD_HOME: ${{ runner.temp }}\ad-contract
+          ACTUALS_NO_DIALOG: "1"
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File contract/contract_check.ps1 -Exe ActualsDashboard.exe -AppId actuals-dashboard -Strict
+
       # 配る形（ツールのフォルダの直下に exe）にしてから起動する。stop.bat も同じフォルダの exe を使う
       - name: 配る名前にする
         shell: pwsh
-        run: Copy-Item target/release/ActualsDashboard.exe "倉入実績集計.exe"
+        run: |
+          Remove-Item ActualsDashboard.exe
+          Copy-Item target/release/ActualsDashboard.exe "倉入実績集計.exe"
 
       # pwsh（PowerShell 7）で動かす。Windows PowerShell 5 は日本語の名前が化ける
       - name: 作った exe を起動して確かめる（Python を使わない）

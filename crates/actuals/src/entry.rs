@@ -25,6 +25,10 @@ pub enum Cmd {
     Desktop,
     Browser { open_browser: bool, port: Option<u16> },
     Stop,
+    /// --stop --force（処理中でも中断して止める）
+    ForceStop,
+    /// --status（--text なら人が読む 1 行の文）
+    Status { text: bool },
     ImportWorkbook { path: String, with_conditions: bool },
     /// 旧ツールで集計したブックと突き合わせる（並行運用の確認）
     CompareVba { path: String },
@@ -37,8 +41,11 @@ pub const USAGE: &str = "使い方:
   倉入実績集計.exe                          デスクトップ版（窓）を開く
   倉入実績集計.exe --browser                ブラウザ版を開く（予備）
   倉入実績集計.exe --browser --no-browser   ブラウザ版の待ち受けだけ起動
-  倉入実績集計.exe --browser --port 8751    待ち受けるポートを指定
-  倉入実績集計.exe --stop                   動いている画面を終了（stop.bat）
+  倉入実績集計.exe --stop                   動いている画面を終了（stop.bat）。処理中・未保存なら止めない（終了コード 3）
+  倉入実績集計.exe --stop --force           処理中でも中断して止める
+  倉入実績集計.exe --status [--text]        動いているか（0 = 使える / 2 = 準備中 / 1 = 動いていない）
+  倉入実績集計.exe [--browser] --launcher-protocol 1
+                                            ランチャーから起動（連携契約 v1。起動の知らせを標準出力に書く）
   倉入実績集計.exe --import-workbook <旧ブック.xlsm> [--with-conditions]
                                             旧ブックの DATA・修正シート（・設定シート）を取り込む（移行用）
   倉入実績集計.exe --compare-vba <旧ツールで集計したブック.xlsm>
@@ -46,9 +53,21 @@ pub const USAGE: &str = "使い方:
   倉入実績集計.exe --make-golden <受領ブック.xlsm> <出力.json>
                                             照合用の正解データを作る";
 
+/// exe の引数を読む。`--launcher-protocol 1` を取り除いてランチャー管理下の印を付け、残りを parse_args で読む
+pub fn parse_command(args: &[String]) -> Result<Cmd, String> {
+    let (rest, launcher) = crate::control::split_launcher_args(args)?;
+    crate::control::set_launcher(launcher);
+    let cmd = parse_args(&rest)?;
+    if launcher && !matches!(cmd, Cmd::Desktop | Cmd::Browser { .. }) {
+        return Err("--launcher-protocol はデスクトップ版・ブラウザ版の起動にだけ付けます".into());
+    }
+    Ok(cmd)
+}
+
 /// 引数を読む。誤りは理由の文
 pub fn parse_args(args: &[String]) -> Result<Cmd, String> {
     let (mut browser, mut no_browser, mut stop, mut with_conditions) = (false, false, false, false);
+    let (mut status, mut text, mut force) = (false, false, false);
     let mut port: Option<u16> = None;
     let mut workbook: Option<String> = None;
     let mut compare: Option<String> = None;
@@ -66,6 +85,9 @@ pub fn parse_args(args: &[String]) -> Result<Cmd, String> {
             "--browser" => browser = true,
             "--no-browser" => no_browser = true,
             "--stop" => stop = true,
+            "--force" => force = true,
+            "--status" => status = true,
+            "--text" => text = true,
             "--with-conditions" => with_conditions = true,
             "--port" => {
                 let v = value("--port")?;
@@ -82,8 +104,14 @@ pub fn parse_args(args: &[String]) -> Result<Cmd, String> {
             other => return Err(format!("知らない指定です: {other}")),
         }
     }
+    if (force && !stop) || (text && !status) {
+        return Err(format!("{} は {} と一緒に使います", if force { "--force" } else { "--text" }, if force { "--stop" } else { "--status" }));
+    }
+    if status {
+        return Ok(Cmd::Status { text });
+    }
     if stop {
-        return Ok(Cmd::Stop);
+        return Ok(if force { Cmd::ForceStop } else { Cmd::Stop });
     }
     if let Some(path) = workbook {
         return Ok(Cmd::ImportWorkbook { path, with_conditions });
@@ -112,15 +140,21 @@ fn setup_logs(paths: &Paths, console: bool) {
 pub fn run(cmd: &Cmd, argv: &[String], console: bool) -> i32 {
     match cmd {
         Cmd::Help => {
-            println!("{USAGE}");
+            crate::control::out_line(USAGE);
             return 0;
+        }
+        // 状態確認はログに書かない（ランチャーが何度も聞く）。10 秒以内に答える
+        Cmd::Status { text } => {
+            let (line, rc) = crate::control::status(&Paths::default_paths(), *text);
+            crate::control::out_line(&line);
+            return rc;
         }
         // 照合の道具（ログは書かない。Python 版 tools/*.py と同じ）
         Cmd::CompareVba { path } => {
             return match crate::tools::compare_vba(std::path::Path::new(path), &mut std::io::stdout()) {
                 Ok(rc) => rc,
                 Err(e) => {
-                    eprintln!("{}: {}", e.type_name(), e.message);
+                    crate::control::err_line(&format!("{}: {}", e.type_name(), e.message));
                     2
                 }
             };
@@ -128,11 +162,11 @@ pub fn run(cmd: &Cmd, argv: &[String], console: bool) -> i32 {
         Cmd::MakeGolden { src, dst } => {
             return match crate::tools::make_golden(std::path::Path::new(src), std::path::Path::new(dst)) {
                 Ok(line) => {
-                    println!("{line}");
+                    crate::control::out_line(&line);
                     0
                 }
                 Err(e) => {
-                    eprintln!("{}: {}", e.type_name(), e.message);
+                    crate::control::err_line(&format!("{}: {}", e.type_name(), e.message));
                     2
                 }
             };
@@ -143,37 +177,44 @@ pub fn run(cmd: &Cmd, argv: &[String], console: bool) -> i32 {
     setup_logs(&paths, console);
     let mode = match cmd {
         Cmd::Stop => "stop",
+        Cmd::ForceStop => "stop-force",
         Cmd::ImportWorkbook { .. } => "import-workbook",
         _ => "画面",
     };
     logsetup::started(mode, logsetup::fields(&[("data_dir", json!(paths.base.to_string_lossy())), ("log_dir", logsetup::status()["wanted"].clone()),
                                                 ("argv", json!(argv.join(" ")))]));
     let rc = match cmd {
-        Cmd::Stop => {
-            let mut rc = 1;
-            let _ = logsetup::timed("stop.bat（動いている画面の終了）", Default::default(), |_| {
-                rc = web::serve::stop_running(&paths, 15.0);
+        Cmd::Stop | Cmd::ForceStop => {
+            let force = *cmd == Cmd::ForceStop;
+            let mut out = (String::new(), 1);
+            let _ = logsetup::timed(if force { "--stop --force（強制終了）" } else { "--stop（動いている画面の終了）" }, Default::default(), |_| {
+                out = crate::control::stop(&paths, force, &Default::default());
                 Ok(())
             });
-            rc
+            logsetup::info("actuals.control", format!("--stop の答え: {}（終了コード {}）", out.0, out.1));
+            crate::control::out_line(&out.0);
+            out.1
         }
         Cmd::ImportWorkbook { path, with_conditions } => {
             let svc = crate::app::service::Service::new(paths.clone());
             match logsetup::timed("旧ブックからの移行", logsetup::Timed { files: vec![path.clone()], ..Default::default() },
                                   |_| svc.import_workbook(path, *with_conditions)) {
                 Ok(res) => {
-                    println!("{}", pyjson::dumps_indent(&res, 1));
+                    crate::control::out_line(&pyjson::dumps_indent(&res, 1));
                     0
                 }
                 Err(e) => {
                     let r = logsetup::record_error(&e, &format!("起動（{mode}）"));
-                    eprintln!("{}（{r}）", e.message);
+                    crate::control::err_line(&format!("{}（{r}）", e.message));
                     logsetup::set_stop_reason(&format!("{}: {}", e.type_name(), e.message));
                     1
                 }
             }
         }
-        Cmd::Browser { open_browser, port } => web::serve::serve(&paths, web::serve::ServeOpts { open_browser: *open_browser, port: *port, ready: None }),
+        Cmd::Browser { open_browser, port } => {
+            let open = *open_browser && !crate::control::launcher(); // ランチャー管理下ではランチャーが開く
+            web::serve::serve(&paths, web::serve::ServeOpts { open_browser: open, port: *port, ready: None })
+        }
         _ => 0,
     };
     logsetup::stopped(rc, "");
@@ -222,6 +263,12 @@ pub fn desktop_start() -> Result<Desktop, Fatal> {
             log_dir: logsetup::active_dir(),
             rc: 5,
         };
+        if who != "デスクトップ版" {
+            crate::control::emit_error(MODE_DESKTOP, "already_running_other_mode", &f.message);
+        } else {
+            let pid = held.get("pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32;
+            crate::control::emit("ready", MODE_DESKTOP, pid, json!({"reused": true}));
+        }
         logsetup::stopped(5, "");
         return Err(f);
     }
@@ -232,8 +279,30 @@ pub fn desktop_start() -> Result<Desktop, Fatal> {
     rec.insert("instance".into(), json!(app.instance));
     rec.extend(process::lock_record(MODE_DESKTOP));
     let _ = std::fs::write(&info_file, pyjson::dumps_plain(&J::Object(rec)));
+    app.begin_control();
     logsetup::info("actuals.bridge", "外枠からの要求を受け付けます（ポートは使いません）");
     Ok(Desktop { app, lock, info_file, finished: false })
+}
+
+/// デスクトップ版を窓を作る前に確かめる（ランチャー管理下のとき）。Some(終了コード) なら窓を作らずに終わる
+pub fn desktop_precheck() -> Option<i32> {
+    if !crate::control::launcher() {
+        return None;
+    }
+    let paths = Paths::default_paths();
+    let s = crate::control::wait_ready(&paths, std::time::Duration::from_secs(10));
+    match (s.state.as_str(), s.mode.as_deref()) {
+        ("stopped", _) => None,
+        (_, Some(MODE_DESKTOP)) => {
+            crate::control::emit("ready", MODE_DESKTOP, s.pid.unwrap_or(0), json!({"reused": true}));
+            Some(0)
+        }
+        _ => {
+            crate::control::emit_error(MODE_DESKTOP, "already_running_other_mode",
+                                       "倉入実績集計のブラウザ版が動いています。デスクトップ版とブラウザ版は同時に使えません。");
+            Some(5)
+        }
+    }
 }
 
 impl Desktop {
@@ -253,9 +322,12 @@ impl Desktop {
         }
         let _ = std::fs::remove_file(&self.info_file);
         self.lock.release();
+        self.app.finish_control();
         let reason = self.app.shutdown_reason.lock().unwrap().clone();
         logsetup::set_stop_reason(match reason.as_str() {
             "user" => "画面の「終了」",
+            "stop" => "--stop（stop.bat・ランチャー）",
+            "force" => "--stop --force（強制）",
             "" => "窓を閉じた",
             other => other,
         });

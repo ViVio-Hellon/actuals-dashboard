@@ -382,3 +382,58 @@ fn symnavi_defaults_same_as_rneconverter() {
     assert_eq!((c.exe.as_str(), c.server.as_str(), c.args.as_str()), (r"C:\NAVICL\bin\SymNavi.exe", "NlmFaNgyNavd", "-d -u"));
     assert_eq!((c.receive.as_str(), c.dde_client.as_str(), c.save_format.as_str(), c.excel_fallback, c.reuse_session), ("api", "python", "BIFF", true, true));
 }
+
+/// SymNavi の処理中に --stop --force: 動いている側は「止める」と答えてデータ更新を中断し、取り出しの途中の物を取り込まない。
+/// 次のデータ更新は、その回に取り出した物だけを取り込む（前の途中の物が混ざらない）
+#[test]
+fn force_stop_during_symnavi_leaves_nothing_mixed() {
+    let _g = one();
+    let (h, _, _) = update_home("upforce", true);
+    let paths = Paths::new(&h.home);
+    let app = actuals::web::WebApp::new(paths.clone(), false);
+    let work = h.tmp.0.join("work");
+    let g = golden();
+    let (svc2, g2, work2) = (app.service.clone(), g.clone(), work.clone());
+    *app.service.extract.lock().unwrap() = Some(std::sync::Arc::new(move |_: &actuals::app::symnavi::ExtractOptions, report: actuals::app::runner::Report| {
+        // SymNavi が保存の途中（書きかけの xls が残る）
+        std::fs::create_dir_all(&work2).unwrap();
+        std::fs::write(work2.join("梱包実績(当月_倉入れ日付順).xls"), b"half").unwrap();
+        report(Some(0.4), "SymNavi の結果を待っています");
+        for _ in 0..200 {
+            if svc2.rne.cancelled() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // 中断の直後に取り出しが終わってしまった（いちばん悪い場合）
+        Ok((header(&g2), rows(&g2, 0, 50)))
+    }));
+    app.service.run_update().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(app.service.rne.running());
+    assert!(app.busy_reason().unwrap().contains("データ更新"));
+    // 強制しない --stop は 3（処理中）
+    std::fs::create_dir_all(paths.runtime()).unwrap();
+    let ask = |force: bool| {
+        actuals::control::write_json(&actuals::control::request_file(&paths), &json!({"id": "a", "force": force, "nonce": app.nonce}));
+        app.handle_stop_request();
+        actuals::control::read_json(&actuals::control::reply_file(&paths)).unwrap()
+    };
+    assert_eq!(ask(false)["code"], json!(3));
+    assert!(app.service.rne.running());
+    // --force は止める（中断してから終わる）
+    assert_eq!(ask(true)["code"], json!(0));
+    wait_done(&app.service);
+    let st = app.service.rne.status();
+    assert_eq!(st["ok"], json!(false), "{st:?}");
+    assert_eq!(app.service.history().summary().unwrap()["lots"], json!(0), "中断した回の物を取り込んだ");
+    // 次のデータ更新: その回の物だけ（書きかけの xls が残っていても混ざらない）
+    let svc = std::sync::Arc::new(h.svc());
+    *svc.extract.lock().unwrap() = Some(std::sync::Arc::new(move |_: &actuals::app::symnavi::ExtractOptions, _: actuals::app::runner::Report| {
+        Ok((header(&g), rows(&g, 100, 110)))
+    }));
+    svc.run_update().unwrap();
+    wait_done(&svc);
+    assert_eq!(svc.rne.status()["ok"], json!(true));
+    assert_eq!(svc.history().summary().unwrap()["lots"], json!(10));
+}

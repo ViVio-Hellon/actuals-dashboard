@@ -5,7 +5,8 @@
   いま見ている月・暦・グループはこのタブの中だけで持ち、サーバは毎回それを受けて集計する
   （サーバにも画面にも古い集計を持ち続けない）。
 */
-import { api, TAB } from "./api.js";
+import { api, TAB, setDirty } from "./api.js";
+import { isDesktop } from "./picker.js";
 import { toast, toastError } from "./toast.js";
 import { confirmBox } from "./askbox.js";
 import { $, esc, n0, ymLabel } from "./util.js";
@@ -20,8 +21,28 @@ import * as settings from "./views/settings.js";
 const VIEWS = { month, year, review, master, data, settings };
 const POLL_MS = 15000;
 
-function load(key, dflt) { try { return localStorage.getItem(key) ?? dflt; } catch { return dflt; } }
-function save(key, v) { try { localStorage.setItem(key, v); } catch { /* 保存できなくても動く */ } }
+/*
+  表示の好み（テーマ・暦）は <データの場所>\runtime\ui.json（サーバ側）に残す。ブラウザ版はポートが毎回変わり、
+  ブラウザの localStorage が毎回空になるため。最初の HTML に入れて返すので、開いた瞬間に色がちらつかない。
+  デスクトップ版は宛先が変わらないので、前の版が localStorage に残した値が見えれば引き継ぐ（localStorage は消さない。前の版に戻しても使える）。
+*/
+const UI = (() => {
+  try { return JSON.parse(document.querySelector('meta[name="app-ui"]').content || "{}") || {}; } catch { return {}; }
+})();
+function oldLocal(key) { try { return localStorage.getItem(key); } catch { return null; } }
+function save(key, v) {
+  UI[key] = v;
+  api.post("/api/ui", { [key]: v }).catch(() => { /* 残せなくても画面は動く */ });
+}
+function load(key, dflt) {
+  if (UI[key] !== undefined && UI[key] !== null && UI[key] !== "") return UI[key];
+  if (isDesktop()) {
+    const v = oldLocal(key);
+    if (v) { save(key, v); return v; }
+  }
+  return dflt;
+}
+let dirtyFlag = false;
 
 export const ctx = {
   state: null,
@@ -29,7 +50,9 @@ export const ctx = {
   autoNav: true,         // 月をまだ自分で選んでいない（データが入ったら、その既定の月に合わせる）
   view: "month",
   instance: "",
-  dirty: false,          // 条件表などを編集中（自動で描き直さない）
+  // 条件表などを編集中（自動で描き直さない）。変わったらサーバに知らせる（--stop が「未保存」と答えるため）
+  get dirty() { return dirtyFlag; },
+  set dirty(v) { dirtyFlag = Boolean(v); setDirty(dirtyFlag); },
   setNav(patch, auto = false) {
     if (!auto && (patch.y || patch.fy)) this.autoNav = false;
     Object.assign(this.nav, patch);

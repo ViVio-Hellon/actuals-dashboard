@@ -421,7 +421,7 @@ pub fn emit(rec: Record) {
     let text = mask(&format!("{} [{}] {} {}: {}", asctime(now), op, rec.level.name(), rec.logger, rec.message));
     let console = CONSOLE.get().copied().unwrap_or(false);
     if console {
-        eprintln!("{text}");
+        crate::control::err_line(&text); // 書けなくても止まらない
     }
     put(Item::Text(now.date_naive(), text + "\n"));
     to_sinks(rec.level, rec.logger, &rec.message);

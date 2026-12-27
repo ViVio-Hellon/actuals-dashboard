@@ -325,21 +325,28 @@ fn exit_soon(app: AppHandle) {
     });
 }
 
-/// 窓の無い exe（windows_subsystem）でも、start.bat・stop.bat の黒い窓に文字を出す
+/// 窓の無い exe（windows_subsystem）でも、start.bat・stop.bat の黒い窓に文字を出す。
+/// 標準出力がすでにパイプかファイル（ランチャー・launcher_check.bat の取り込み）のときは呼ばない（呼ぶと通知が届かないおそれ）
 fn attach_console() {
     #[cfg(windows)]
     unsafe {
-        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+        use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_UNKNOWN};
+        use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE};
+        let h = GetStdHandle(STD_OUTPUT_HANDLE);
+        let redirected = !h.is_null() && h != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE && GetFileType(h) != FILE_TYPE_UNKNOWN;
+        if !redirected {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
     }
 }
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let cmd = match entry::parse_args(&argv) {
+    let cmd = match entry::parse_command(&argv) {
         Ok(c) => c,
         Err(e) => {
             attach_console();
-            eprintln!("{e}\n\n{}", entry::USAGE);
+            actuals::control::err_line(&format!("{e}\n\n{}", entry::USAGE));
             std::process::exit(2);
         }
     };
@@ -348,6 +355,10 @@ fn main() {
         let console = std::io::IsTerminal::is_terminal(&std::io::stdout());
         let rc = entry::run(&cmd, &argv, console);
         actuals::app::logsetup::at_exit();
+        std::process::exit(rc);
+    }
+    // ランチャー管理下: 同じモードが動いていれば ready（reused）、別のモードなら error を出して窓を作らずに終わる
+    if let Some(rc) = entry::desktop_precheck() {
         std::process::exit(rc);
     }
     desktop();
@@ -406,6 +417,11 @@ fn desktop() {
                 }
                 Err(f) => {
                     launch_log(&format!("起動できません: {} / {}", f.message, f.hint));
+                    if actuals::control::launcher() {
+                        // ランチャー管理下では理由の窓を出さない（通知 error・ready は desktop_start が出した）
+                        actuals::app::logsetup::at_exit();
+                        std::process::exit(if f.rc == 5 && f.message.contains("もう動いています") { 0 } else { f.rc });
+                    }
                     Core::Failed(f)
                 }
             };

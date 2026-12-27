@@ -46,6 +46,7 @@ async function request(path, options = {}, waitText = "") {
       headers: {
         "X-Tool-Token": TOKEN,
         "X-Tab-Id": TAB,
+        ...signalHeaders(),
         ...(typeof options.body === "string" ? { "Content-Type": "application/json" } : {}),
         ...(options.headers || {}),
       },
@@ -59,6 +60,28 @@ async function request(path, options = {}, waitText = "") {
     if (shown) busy(false);
   }
 }
+
+/*
+  画面の合図（連携契約）: 保存していない変更があるか・表に出ているか。毎回の要求に付け、変わった時はすぐ知らせる。
+  サーバはこれで「--stop に処理中と答える」「閉じた画面を見切る（表の画面は 3 分、裏の画面は 12 時間）」を決める。
+*/
+let dirtyNow = false;
+function signalHeaders() {
+  return { "X-Tab-Dirty": dirtyNow ? "1" : "0", "X-Tab-Hidden": document.visibilityState === "hidden" ? "1" : "0" };
+}
+function signal() {
+  fetch("/api/client/state", {
+    method: "POST", cache: "no-store", body: "{}",
+    headers: { "X-Tool-Token": TOKEN, "X-Tab-Id": TAB, "Content-Type": "application/json", ...signalHeaders() },
+  }).catch(() => { /* 知らせられなくても画面は動く */ });
+}
+export function setDirty(v) {
+  v = Boolean(v);
+  if (v === dirtyNow) return;
+  dirtyNow = v;
+  signal();
+}
+document.addEventListener("visibilitychange", signal);
 
 export function qs(params) {
   return Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "")

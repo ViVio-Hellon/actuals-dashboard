@@ -1,5 +1,5 @@
 @echo off
-rem start.bat - backup / diagnostic launcher: the browser version (127.0.0.1), with this console open for logs.
+rem start.bat - backup / diagnostic launcher: the browser version (127.0.0.1, a new port each time), with this console open for logs.
 rem   start.bat                                   open the browser screen
 rem   start.bat --no-browser                      only start the screen server (open it yourself)
 rem   start.bat --import-workbook old.xlsm        import DATA / overrides from the old workbook (migration)
@@ -13,9 +13,9 @@ if not defined EXE (
   exit /b 2
 )
 if "%~1"=="" (
-  "%EXE%" --browser
+  start "" /b /wait "%EXE%" --browser
 ) else (
-  "%EXE%" %*
+  start "" /b /wait "%EXE%" %*
 )
 echo.
 echo exit code: %ERRORLEVEL%

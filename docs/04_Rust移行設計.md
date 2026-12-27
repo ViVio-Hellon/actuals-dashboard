@@ -109,3 +109,9 @@ Python 版の出力は `crates/actuals/tests/reference` に正解として残し
 
 `docs/03_デスクトップ版.md` の「確かめきれていないこと」。特に **Python の入っていない PC** で Start.vbs から開けることと、
 「データ更新」で SymNavi から取り込めること。
+
+## 連携契約 v1 への対応（v0.4.0、2026-12-27）
+
+照合の矛盾 1〜11 を推奨案のとおりに入れた（ポート 0・起動の知らせ・--status・--stop（処理中・未保存なら 3、--force の時だけ落とす）・
+2 つ目の起動・別モード・画面の合図（未保存・表か裏か）・ui.json・stop.bat の Y/N・launcher_check.bat / launcher_stop.bat）。
+詳しくは `docs/03_デスクトップ版.md` の「ランチャーとの連携」。
