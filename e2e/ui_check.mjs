@@ -74,7 +74,7 @@ async function openPage() {
     await page.goto(ev.url);
     return { tool, ev, browser, page };
   }
-  const tool = start(["--launcher-protocol", "1"], { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}` });
+  const tool = start(["--launcher-protocol", "1"], { ACTUALS_E2E_CDP_PORT: String(CDP_PORT) });
   const ev = await tool.event();
   let browser = null;
   for (let i = 0; i < 60 && !browser; i++) {

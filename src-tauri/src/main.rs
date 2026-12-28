@@ -427,7 +427,16 @@ fn desktop() {
             };
             *for_setup.lock().unwrap() = Some(started);
 
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(app_url("/")))
+            let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(app_url("/")));
+            // 試験のときだけ（ACTUALS_E2E_CDP_PORT）: 画面を外から操作できる口を 127.0.0.1 に開ける（e2e/ui_check.mjs）。
+            // ふだんは開けない（デスクトップ版はポートを使わない）。前の 3 つは wry の既定と同じ
+            if let Ok(port) = std::env::var("ACTUALS_E2E_CDP_PORT") {
+                if let Ok(port) = port.trim().parse::<u16>() {
+                    builder = builder.additional_browser_args(&format!(
+                        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port} --remote-debugging-address=127.0.0.1"));
+                }
+            }
+            builder
                 .title(TITLE)
                 .inner_size(1500.0, 950.0)
                 .min_inner_size(1200.0, 700.0)
