@@ -220,3 +220,15 @@ fn compare_vba_finds_agreement_and_differences() {
     assert_eq!(entry::run(&Cmd::CompareVba { path: book.to_string_lossy().to_string() }, &[], false), 0);
     assert_eq!(entry::run(&Cmd::CompareVba { path: t.0.join("無い.xlsm").to_string_lossy().to_string() }, &[], false), 2);
 }
+
+/// 画面の自動確認（CI・試しに起動.bat）に使う見本のブック。ACTUALS_SAMPLE_BOOK に書き出す先を渡した時だけ作る
+#[test]
+fn sample_book_for_ui_check() {
+    let Ok(dst) = std::env::var("ACTUALS_SAMPLE_BOOK") else { return };
+    let dst = std::path::PathBuf::from(dst);
+    if let Some(d) = dst.parent() {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    book_of(&golden(), &dst);
+    assert!(dst.is_file());
+}

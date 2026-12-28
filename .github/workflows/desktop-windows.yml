@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # 前の版（0.3.0 = 3736061）を作って比べるため
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -49,6 +51,33 @@ jobs:
           ACTUALS_DASHBOARD_HOME: ${{ runner.temp }}\ad-contract
           ACTUALS_NO_DIALOG: "1"
         run: powershell -NoProfile -ExecutionPolicy Bypass -File contract/contract_check.ps1 -Exe ActualsDashboard.exe -AppId actuals-dashboard -Strict
+
+      # 実機で確かめる予定だった項目を、ここで自動で確かめる（e2e/ci_e2e.ps1）:
+      # 前の版（0.3.0）で作った見本のデータで、前の版と同じ答え・画面のボタン操作（ブラウザ版=Edge、デスクトップ版=WebView2）・
+      # 前の版に戻せること・試用フォルダ（試しに起動.bat）を確かめる。足りないファイルがあれば失敗する
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 前の版（0.3.0）を作る（比べるため。配らない）
+        shell: pwsh
+        run: |
+          git worktree add old-version 3736061
+          cargo build --release -p actuals --bin actuals-cli --manifest-path old-version/Cargo.toml --target-dir target/old
+      - name: 見本のブックを作る
+        shell: pwsh
+        env:
+          ACTUALS_SAMPLE_BOOK: ${{ runner.temp }}\sample\sample.xlsm
+        run: cargo test --release -p actuals --test tools_cases sample_book_for_ui_check
+      - name: 画面の操作と前の版との比べ・試用フォルダ
+        shell: pwsh
+        run: |
+          npm install --prefix e2e --no-save --no-package-lock playwright-core@1
+          ./e2e/ci_e2e.ps1 -NewExe (Resolve-Path ActualsDashboard.exe) -OldCli (Resolve-Path target/old/release/actuals-cli.exe) -Book "$env:RUNNER_TEMP\sample\sample.xlsm" -Work "$env:RUNNER_TEMP\e2e" -Trial "$env:RUNNER_TEMP\trial"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ActualsDashboard-trial
+          path: ${{ runner.temp }}/trial
+          if-no-files-found: error
 
       # 配る形（ツールのフォルダの直下に exe）にしてから起動する。stop.bat も同じフォルダの exe を使う
       - name: 配る名前にする

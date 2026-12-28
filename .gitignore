@@ -6,3 +6,5 @@ src-tauri/target/
 src-tauri/gen/
 /target/
 /*.exe
+/old-version/
+/e2e/node_modules/
