@@ -7,13 +7,14 @@
 
 const TOKEN = document.querySelector('meta[name="app-token"]').content;
 
-export const TAB = (() => {
-  try {
-    let id = sessionStorage.getItem("tab-id");
-    if (!id) { id = Math.random().toString(36).slice(2, 10); sessionStorage.setItem("tab-id", id); }
-    return id;
-  } catch { return Math.random().toString(36).slice(2, 10); }
-})();
+/*
+  画面の番号。読み込むたびに新しくする（再読み込み・「戻る」で戻った画面は新しい画面）。
+  サーバは閉じた番号を二度と数えないので、閉じたあとに届いた合図で「まだ開いている」と間違えない。
+  sessionStorage には置かない（タブを複製すると同じ番号になり、片方を閉じただけで両方閉じたことになる）。
+*/
+const newId = () => Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+let page = newId();
+let closed = false;
 
 export class ApiError extends Error {
   constructor(status, body) {
@@ -45,7 +46,7 @@ async function request(path, options = {}, waitText = "") {
       cache: "no-store",
       headers: {
         "X-Tool-Token": TOKEN,
-        "X-Tab-Id": TAB,
+        "X-Tab-Id": page,
         ...signalHeaders(),
         ...(typeof options.body === "string" ? { "Content-Type": "application/json" } : {}),
         ...(options.headers || {}),
@@ -70,9 +71,10 @@ function signalHeaders() {
   return { "X-Tab-Dirty": dirtyNow ? "1" : "0", "X-Tab-Hidden": document.visibilityState === "hidden" ? "1" : "0" };
 }
 function signal() {
+  if (closed) return;   // 閉じたあとの「裏に回った」は知らせない
   fetch("/api/client/state", {
     method: "POST", cache: "no-store", body: "{}",
-    headers: { "X-Tool-Token": TOKEN, "X-Tab-Id": TAB, "Content-Type": "application/json", ...signalHeaders() },
+    headers: { "X-Tool-Token": TOKEN, "X-Tab-Id": page, "Content-Type": "application/json", ...signalHeaders() },
   }).catch(() => { /* 知らせられなくても画面は動く */ });
 }
 export function setDirty(v) {
@@ -82,6 +84,17 @@ export function setDirty(v) {
   signal();
 }
 document.addEventListener("visibilitychange", signal);
+window.addEventListener("pagehide", () => {
+  closed = true;
+  try { navigator.sendBeacon("/api/bye", JSON.stringify({ token: TOKEN, tab: page })); } catch { /* 閉じる時なので無視 */ }
+});
+window.addEventListener("pageshow", (e) => {
+  if (!e.persisted) return;
+  // ブラウザが取っておいた画面に「戻る」で戻った: 新しい画面として数え直す
+  page = newId();
+  closed = false;
+  signal();
+});
 
 export function qs(params) {
   return Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "")

@@ -10,7 +10,7 @@
 pub mod process;
 pub mod serve;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -250,9 +250,24 @@ struct Tab {
     hidden: bool,
 }
 
+/// 停止の頼みに答えるときの、画面の様子
+enum PageAnswer {
+    /// 最近の合図がある
+    Known,
+    /// 動いている画面がまだ無い（起動した直後・読み直しの途中）。入力は始まっていない
+    NoPage,
+    /// 前は動いていたのに、合図が途切れている。保存していない変更があるか分からない
+    Silent,
+}
+
+const SILENT_REASON: &str = "画面が答えないため、保存していない変更があるか分かりません。止めませんでした。窓を確かめてください。";
+
 struct Seen {
     last_seen: f64,
     tabs: HashMap<String, Tab>,
+    /// 閉じた画面の番号。番号は画面を読み込むたびに新しくなるので、ここにあるものは二度と開かない
+    /// （閉じた知らせのあとに「裏に回った」が届く・順番が逆に届くことがあり、それを開いた画面と数えない）
+    gone: HashSet<String>,
     closed_at: Option<f64>,
     last_tick: Option<f64>,
 }
@@ -286,6 +301,8 @@ pub struct WebApp {
     /// 契約の試験のときだけ処理中にする（LAUNCHER_CONTRACT_TEST_BUSY）
     pub test_busy: std::sync::atomic::AtomicBool,
     inflight: AtomicUsize,
+    /// 画面の答えを待っている停止の頼み（頼み・受けた時刻）
+    stop_wait: Mutex<Option<(J, f64)>>,
     live: Mutex<Live>,
 }
 
@@ -294,6 +311,8 @@ pub const WATCH_SEC: u64 = 15;
 pub const SLEEP_GAP_SEC: f64 = 90.0;
 /// 表に出ていた画面からの合図がこれだけ途切れたら、その画面は閉じたとみなす（裏の画面は数えない）
 pub const PAGE_LAPSE_SEC: f64 = 180.0;
+/// 停止を頼まれたとき、画面の答えを待つ上限（起動した直後・最小化から戻した直後）
+pub const STOP_PAGE_WAIT_SEC: f64 = 10.0;
 /// デスクトップ版: 画面から合図が来なくても、これだけ経てば ready を出す
 const DESKTOP_READY_FALLBACK: Duration = Duration::from_secs(20);
 
@@ -325,12 +344,13 @@ impl WebApp {
             port: AtomicU16::new(0),
             desktop,
             idle_exit_sec: idle,
-            seen: Mutex::new(Seen { last_seen: now(), tabs: HashMap::new(), closed_at: None, last_tick: None }),
+            seen: Mutex::new(Seen { last_seen: now(), tabs: HashMap::new(), gone: HashSet::new(), closed_at: None, last_tick: None }),
             shutdown_reason: Mutex::new(String::new()),
             on_shutdown: Mutex::new(None),
             nonce: crate::control::random_id(),
             test_busy: std::sync::atomic::AtomicBool::new(crate::control::test_busy()),
             inflight: AtomicUsize::new(0),
+            stop_wait: Mutex::new(None),
             live: Mutex::new(Live { url: String::new(), ready: false, started_at: Instant::now(), stopping: false, watching: false, last_written: String::new() }),
         })
     }
@@ -345,12 +365,23 @@ impl WebApp {
 
     /// 画面からの合図。dirty・hidden は分かる時だけ（None は前の値のまま）
     pub fn seen_with(&self, tab: &str, dirty: Option<bool>, hidden: Option<bool>) {
-        let n = now();
+        self.page_signal_at(tab, dirty, hidden, now());
+    }
+
+    pub fn page_signal_at(&self, tab: &str, dirty: Option<bool>, hidden: Option<bool>, n: f64) {
         {
             let mut s = self.seen.lock().unwrap();
+            let key = chars40(tab);
+            if s.gone.contains(&key) {
+                return; // 閉じた画面の、遅れて届いた合図
+            }
             s.last_seen = n;
-            if !tab.is_empty() {
-                let key = chars40(tab);
+            if !key.is_empty() {
+                if self.desktop && !s.tabs.contains_key(&key) {
+                    // 窓の画面は 1 つ。新しい画面が来たら、前の画面は（閉じた知らせが届かなくても）もう無い
+                    let before: Vec<String> = s.tabs.drain().map(|(k, _)| k).collect();
+                    s.gone.extend(before);
+                }
                 let old = s.tabs.get(&key).copied();
                 s.tabs.insert(key, Tab {
                     at: n,
@@ -367,7 +398,11 @@ impl WebApp {
 
     pub fn bye(&self, tab: &str) {
         let mut s = self.seen.lock().unwrap();
-        s.tabs.remove(&chars40(tab));
+        let key = chars40(tab);
+        s.tabs.remove(&key);
+        if !key.is_empty() {
+            s.gone.insert(key);
+        }
         if s.tabs.is_empty() {
             s.closed_at = Some(now());
         }
@@ -395,19 +430,24 @@ impl WebApp {
         None
     }
 
-    /// 頼まれて止めてよいか。分からない時も止めてよくない
+    /// 頼まれて止めてよいか（画面の答えを待たずに見る）。分からない時も止めてよくない
     pub fn stop_refusal(&self) -> Option<String> {
-        if let Some(r) = self.busy_reason() {
-            return Some(r);
+        self.busy_reason().or_else(|| match self.page_answer(now()) {
+            PageAnswer::Silent => Some(SILENT_REASON.into()),
+            _ => None,
+        })
+    }
+
+    /// 保存していない変更の有無を、画面の最後の合図で決めてよいか（ブラウザ版は閉じた画面を見切るので、いつも決めてよい）
+    fn page_answer(&self, n: f64) -> PageAnswer {
+        let s = self.seen.lock().unwrap();
+        if !self.desktop || s.tabs.values().any(|t| t.hidden || n - t.at <= PAGE_LAPSE_SEC) {
+            PageAnswer::Known
+        } else if s.tabs.is_empty() {
+            PageAnswer::NoPage
+        } else {
+            PageAnswer::Silent
         }
-        if self.desktop {
-            let n = now();
-            let s = self.seen.lock().unwrap();
-            if !s.tabs.values().any(|t| t.hidden || n - t.at <= PAGE_LAPSE_SEC) {
-                return Some("画面が答えないため、保存していない変更があるか分かりません。止めませんでした。窓を確かめてください。".into());
-            }
-        }
-        None
     }
 
     /// 終わる理由（"closed" = 画面をすべて閉じた、"idle" = 長い時間問い合わせが無い）。処理中・未保存なら終わらない
@@ -509,7 +549,9 @@ impl WebApp {
             if fallback {
                 me.ready_desktop_once();
             }
-            me.handle_stop_request();
+            if me.can_stop_now() {
+                me.handle_stop_request();
+            }
             me.write_state();
         }).ok();
     }
@@ -579,19 +621,48 @@ impl WebApp {
         }
     }
 
-    /// --stop の頼みを 1 件処理する
+    /// 終わり方が決まるまで（起動の途中）は、停止の頼みを置いたまま待つ
+    fn can_stop_now(&self) -> bool {
+        let started = self.desktop || self.live.lock().unwrap().ready;
+        started && self.on_shutdown.lock().unwrap().is_some()
+    }
+
+    /// --stop の頼みを 1 件処理する（画面の答えを待つ間は、次の見回りでもう一度見る）
     pub fn handle_stop_request(self: &Arc<Self>) {
+        self.handle_stop_request_at(now());
+    }
+
+    pub fn handle_stop_request_at(self: &Arc<Self>, n: f64) {
         let req_file = crate::control::request_file(&self.paths);
-        let Some(req) = crate::control::read_json(&req_file) else { return };
-        let _ = std::fs::remove_file(&req_file);
+        let mut wait = self.stop_wait.lock().unwrap();
+        if let Some(req) = crate::control::read_json(&req_file) {
+            let _ = std::fs::remove_file(&req_file);
+            *wait = Some((req, n));
+        }
+        let Some((req, since)) = wait.clone() else { return };
         let id = req["id"].as_str().unwrap_or("").to_string();
         let force = req["force"].as_bool().unwrap_or(false);
         let reply = crate::control::reply_file(&self.paths);
         if req["nonce"].as_str() != Some(self.nonce.as_str()) {
+            *wait = None;
             crate::control::write_json(&reply, &json!({"id": id, "code": 1, "message": "停止の頼みが、いま動いている倉入実績集計のものではありません。"}));
             return;
         }
-        let refusal = if force { None } else { self.stop_refusal() };
+        let refusal = if force {
+            None
+        } else if let Some(why) = self.busy_reason() {
+            Some(why)
+        } else {
+            match self.page_answer(n) {
+                PageAnswer::Known => None,
+                // 時計が戻された時は待たない
+                _ if (0.0..STOP_PAGE_WAIT_SEC).contains(&(n - since)) => return,
+                PageAnswer::NoPage => None,
+                PageAnswer::Silent => Some(SILENT_REASON.to_string()),
+            }
+        };
+        *wait = None;
+        drop(wait);
         if let Some(why) = refusal {
             logsetup::info(LOG, format!("停止の頼みを断りました: {why}"));
             crate::control::write_json(&reply, &json!({"id": id, "code": 3, "message": why}));

@@ -3,7 +3,7 @@
 # 詳しくは docs/03_デスクトップ版.md
 [package]
 name = "actuals-dashboard-desktop"
-version = "0.4.0"
+version.workspace = true
 edition = "2021"
 publish = false
 

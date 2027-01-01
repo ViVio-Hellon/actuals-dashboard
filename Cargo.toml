@@ -3,6 +3,10 @@
 members = ["crates/actuals", "src-tauri"]
 resolver = "2"
 
+# 版の番号はここだけ。exe の版情報・画面・--status・配る zip の名前は、すべてここから作る
+[workspace.package]
+version = "0.4.1"
+
 [profile.release]
 opt-level = "s"
 lto = true

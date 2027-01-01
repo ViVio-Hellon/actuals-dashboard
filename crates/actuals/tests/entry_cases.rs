@@ -108,14 +108,18 @@ fn desktop_and_browser_do_not_run_together() {
     std::env::remove_var("ACTUALS_DASHBOARD_HOME");
 }
 
-/// 版の番号は 1 か所の値に揃える（Python 版 test_bridge の test_versions_agree）
+/// 版の番号は Cargo.toml（ワークスペース）の 1 か所だけ。ほかの設定には書かない
 #[test]
-fn versions_agree() {
+fn version_in_one_place() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
-    let app: serde_json::Value = serde_json::from_str(&read("config/app.json")).unwrap();
-    let tauri: serde_json::Value = serde_json::from_str(&read("src-tauri/tauri.conf.json")).unwrap();
-    let cargo = |p: &str| read(p).lines().find(|l| l.starts_with("version = ")).unwrap().split('"').nth(1).unwrap().to_string();
-    let v = app["version"].as_str().unwrap().to_string();
-    assert_eq!((tauri["version"].as_str().unwrap().to_string(), cargo("src-tauri/Cargo.toml"), cargo("crates/actuals/Cargo.toml")), (v.clone(), v.clone(), v));
+    for p in ["config/app.json", "src-tauri/tauri.conf.json"] {
+        let v: serde_json::Value = serde_json::from_str(&read(p)).unwrap();
+        assert!(v.get("version").is_none(), "{p} に版の番号がある");
+    }
+    for p in ["src-tauri/Cargo.toml", "crates/actuals/Cargo.toml"] {
+        assert!(read(p).lines().any(|l| l == "version.workspace = true"), "{p}");
+    }
+    let v = read("Cargo.toml").lines().find(|l| l.starts_with("version = ")).unwrap().split('"').nth(1).unwrap().to_string();
+    assert_eq!((actuals::app::settings::version(), actuals::app::settings::app_info()["version"].as_str().unwrap()), (v.clone(), v.as_str()));
 }

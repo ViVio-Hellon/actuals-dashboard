@@ -2,6 +2,7 @@
 #   1. sample data: the old version (0.3.0) imports the sample workbook (987 lots)
 #   2. compare_versions.mjs: the old and the new version give the same API answers on that data
 #   3. ui_check.mjs: press the buttons (browser = Edge, desktop = the WebView2 window): open / show / save / stop / second launch
+#      screen_life.mjs: a real Edge: background tab put to sleep for 5 min, closed window, two tabs; desktop: stop right after start / restore
 #   4. compare_versions.mjs --back: the old version still opens the data after the new version used it
 #   5. the trial folder (artifact): exe + config + trial launcher + a copy of the data. Missing files fail the job.
 #      The trial launcher is run from a copy and must start the tool on the trial data only.
@@ -52,6 +53,8 @@ foreach ($mode in @('browser', 'desktop')) {
     node (Join-Path $PSScriptRoot 'ui_check.mjs') --exe $NewExe --home $d --mode $mode --expect (Join-Path $Expect 'expected_month.json')
     Say ($LASTEXITCODE -eq 0) "screen operated by the buttons ($mode)"
 }
+node (Join-Path $PSScriptRoot 'screen_life.mjs') --exe $NewExe --home $A --work $Work
+Say ($LASTEXITCODE -eq 0) 'background / close / restore with a real Edge and the desktop window'
 node (Join-Path $PSScriptRoot 'compare_versions.mjs') --old $OldCli --home (Join-Path $Work 'ui-desktop') --back
 Say ($LASTEXITCODE -eq 0) 'the old version still opens the data after the new version used it'
 

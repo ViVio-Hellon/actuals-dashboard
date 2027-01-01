@@ -198,12 +198,16 @@ pub fn seen(paths: &Paths) -> Seen {
     Seen { state: "stopped".into(), ..Default::default() }
 }
 
-/// 準備ができるまで待つ（2 つ目の起動・--stop）
+/// 準備ができるまで待つ（2 つ目の起動）
 pub fn wait_ready(paths: &Paths, limit: Duration) -> Seen {
+    wait_until(paths, limit, |s| s.state != "starting")
+}
+
+fn wait_until(paths: &Paths, limit: Duration, ok: impl Fn(&Seen) -> bool) -> Seen {
     let t0 = Instant::now();
     loop {
         let s = seen(paths);
-        if s.state != "starting" || t0.elapsed() > limit {
+        if ok(&s) || t0.elapsed() > limit {
             return s;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -283,7 +287,7 @@ fn force_kill(paths: &Paths, pid: u32, started: Option<f64>, label: &str, why: &
 
 /// 止める時の待ち時間（契約の試験・CI で縮められる）
 pub struct StopTimes {
-    /// 返事を待つ
+    /// 返事を待つ（動いている側が画面の答えを待つ 10 秒より長く）
     pub reply: Duration,
     /// 返事のあと、終わるのを待つ（上限。過ぎたら --force でなければ 1）
     pub gone: Duration,
@@ -291,13 +295,14 @@ pub struct StopTimes {
 
 impl Default for StopTimes {
     fn default() -> Self {
-        StopTimes { reply: Duration::from_secs(10), gone: Duration::from_secs(30) }
+        StopTimes { reply: Duration::from_secs(15), gone: Duration::from_secs(30) }
     }
 }
 
 /// --stop。(標準出力の 1 行, 終了コード 0 = 止めた・動いていない / 3 = 処理中・未保存・確かめられない / 1 = 失敗)
 pub fn stop(paths: &Paths, force: bool, times: &StopTimes) -> (String, i32) {
-    let s = wait_ready(paths, Duration::from_secs(if force { 3 } else { 10 }));
+    // 起動の途中でも、頼みを置ける（状態ファイルがある）ようになったらすぐ頼む。待つのは動いている側
+    let s = wait_until(paths, Duration::from_secs(if force { 3 } else { 10 }), |s| s.state != "starting" || !s.nonce.is_empty());
     if s.state == "stopped" {
         let had = ["web.lock", "server.json"].iter().any(|f| paths.runtime().join(f).exists());
         if had {

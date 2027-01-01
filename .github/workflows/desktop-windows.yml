@@ -91,6 +91,30 @@ jobs:
         shell: pwsh
         run: ./scripts/desktop_smoke.ps1 -Exe "倉入実績集計.exe"
 
+      # 配る zip: ツールのフォルダそのまま（exe・Start.vbs・*.bat・config・README）。版は exe の版情報から取る（Cargo.toml の 1 か所）
+      - name: 配る zip の中身を並べる
+        id: dist
+        shell: pwsh
+        run: |
+          $want = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $info = (Get-Item "倉入実績集計.exe").VersionInfo
+          if ($info.FileVersion -ne $want -or $info.ProductVersion -ne $want) { throw "exe の版情報 $($info.FileVersion) / $($info.ProductVersion) が Cargo.toml の $want と違う" }
+          $d = "$env:RUNNER_TEMP\dist\倉入実績集計"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          foreach ($f in @("倉入実績集計.exe", "Start.vbs", "start.bat", "stop.bat", "launcher_check.bat", "launcher_stop.bat", "README.md")) { Copy-Item $f $d -ErrorAction Stop }
+          New-Item -ItemType Directory -Force "$d\config" | Out-Null
+          foreach ($f in (git ls-files config)) { Copy-Item $f "$d\config" -ErrorAction Stop }
+          $env:ACTUALS_DASHBOARD_HOME = "$env:RUNNER_TEMP\ad-dist"
+          $s = & "$d\倉入実績集計.exe" --status | Out-String
+          if ($LASTEXITCODE -ne 1) { throw "配る形の exe が答えない: $LASTEXITCODE $s" }
+          Get-ChildItem $d -Recurse -File | ForEach-Object { Write-Host $_.FullName.Substring($d.Length + 1) $_.Length }
+          "version=$want" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ActualsDashboard-dist-${{ steps.dist.outputs.version }}
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v6
         with:
           name: ActualsDashboard-windows

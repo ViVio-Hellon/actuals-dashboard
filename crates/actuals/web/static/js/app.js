@@ -5,7 +5,7 @@
   いま見ている月・暦・グループはこのタブの中だけで持ち、サーバは毎回それを受けて集計する
   （サーバにも画面にも古い集計を持ち続けない）。
 */
-import { api, TAB, setDirty } from "./api.js";
+import { api, setDirty } from "./api.js";
 import { isDesktop } from "./picker.js";
 import { toast, toastError } from "./toast.js";
 import { confirmBox } from "./askbox.js";
@@ -204,9 +204,6 @@ function init() {
   $("#drawerClose").addEventListener("click", lotpanel.close);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") lotpanel.close(); });
   window.addEventListener("hashchange", route);
-  window.addEventListener("pagehide", () => {
-    try { navigator.sendBeacon("/api/bye", JSON.stringify({ token: api.token, tab: TAB })); } catch { /* 閉じる時なので無視 */ }
-  });
   pollState().then(route);
   setInterval(() => pollState(), POLL_MS);
 }

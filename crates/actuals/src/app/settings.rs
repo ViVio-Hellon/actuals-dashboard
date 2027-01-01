@@ -50,17 +50,20 @@ pub fn app_root() -> PathBuf {
     .clone()
 }
 
+/// config/app.json の中身。版は Cargo.toml の番号（app.json に前の版の番号が残っていても、exe の番号を使う）
 pub fn app_info() -> J {
     let p = app_root().join("config").join("app.json");
-    std::fs::read_to_string(p)
+    let mut v = std::fs::read_to_string(p)
         .ok()
         .and_then(|s| serde_json::from_str::<J>(s.trim_start_matches('\u{feff}')).ok())
         .filter(|v| v.is_object())
-        .unwrap_or_else(|| json!({"app_id": APP_ID, "display_name": DISPLAY_NAME, "version": "0.0.0"}))
+        .unwrap_or_else(|| json!({"app_id": APP_ID, "display_name": DISPLAY_NAME}));
+    v["version"] = json!(env!("CARGO_PKG_VERSION"));
+    v
 }
 
 pub fn version() -> String {
-    app_info()["version"].as_str().unwrap_or("0.0.0").to_string()
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 fn home_dir() -> PathBuf {

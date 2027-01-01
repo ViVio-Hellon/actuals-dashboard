@@ -1,7 +1,6 @@
 {
   "app_id": "actuals-dashboard",
   "display_name": "倉入実績集計",
-  "version": "0.4.0",
   "server": {
     "host": "127.0.0.1",
     "idle_exit_minutes": 720,

@@ -307,10 +307,138 @@ fn visible_and_hidden_pages() {
     app.bye("tab-f");
     assert_eq!(first_exit(&app, t0, half + 3600.0), None);
     assert!(app.stop_refusal().unwrap().contains("処理中"));
+}
 
-    // デスクトップ版: 画面から合図が無い（窓が答えない）ときは、未保存か分からないので止めない
+/// 閉じた画面の遅れて届いた合図（「閉じた」→「裏に回った」。届く順番が逆でも）では、開き直したと数えない。
+/// 本当に戻ってきた画面（再読み込み・「戻る」は新しい番号になる）は開いていると数える
+#[test]
+fn closed_page_stays_closed() {
+    let _g = one();
+    let t = Tmp::new("contract-closed");
+    let paths = Paths::new(t.0.join("home"));
+    let half = 12.0 * 3600.0;
+    let closes = |app: &WebApp, t0: f64| {
+        let (sec, why) = first_exit(app, t0, half + 3600.0).expect("終わらない");
+        assert_eq!(why, "closed");
+        assert!(sec > CLOSED_GRACE_SEC && sec <= CLOSED_GRACE_SEC + 15.0, "{sec}");
+    };
+    // 閉じた → 裏に回った / 裏に回った → 閉じた / 合図より先に閉じた
+    for order in ["bye-hidden", "hidden-bye", "bye-first"] {
+        let app = WebApp::new(paths.clone(), false);
+        let t0 = now();
+        if order != "bye-first" {
+            signal(&app, "p1", false, false);
+        }
+        if order == "hidden-bye" {
+            signal(&app, "p1", false, true);
+        }
+        app.bye("p1");
+        if order != "hidden-bye" {
+            signal(&app, "p1", false, true);
+            signal(&app, "p1", true, true); // 遅れて届いた「未保存」でも、もう無い画面
+        }
+        closes(&app, t0);
+    }
+    // 再読み込み・「戻る」: 新しい番号で合図が来る → 開いている。前の画面の遅れた合図は数えない
+    let app = WebApp::new(paths.clone(), false);
+    let t0 = now();
+    signal(&app, "p1", false, false);
+    app.bye("p1");
+    signal(&app, "p2", false, true);
+    signal(&app, "p1", false, true);
+    assert_eq!(first_exit(&app, t0, half - 60.0), None);
+    app.bye("p2");
+    assert_eq!(first_exit(&app, now(), half).unwrap().1, "closed");
+    // 2 つ開いて 1 つだけ閉じた: 終わらない。未保存・処理中が残っていても終わらない
+    for dirty in [false, true] {
+        let app = WebApp::new(paths.clone(), false);
+        let t0 = now();
+        signal(&app, "p1", false, false);
+        signal(&app, "p2", dirty, true);
+        app.bye("p1");
+        signal(&app, "p1", false, true);
+        assert_eq!(first_exit(&app, t0, half - 60.0), None);
+    }
+    let app = WebApp::new(paths.clone(), false);
+    let t0 = now();
+    signal(&app, "p1", false, false);
+    let work = app.inflight();
+    app.bye("p1");
+    signal(&app, "p1", false, true);
+    assert_eq!(first_exit(&app, t0, half + 3600.0), None);
+    drop(work);
+}
+
+/// デスクトップ版の停止: 起動した直後・最小化から戻した直後は、画面の答えを少し（長くても 10 秒）待ってから決める
+#[test]
+fn stop_waits_for_the_page() {
+    let _g = one();
+    let t = Tmp::new("contract-wait");
+    let paths = Paths::new(t.0.join("home"));
+    std::fs::create_dir_all(paths.runtime()).unwrap();
+    let ask = |app: &std::sync::Arc<WebApp>| {
+        let _ = std::fs::remove_file(actuals::control::reply_file(&paths));
+        actuals::control::write_json(&actuals::control::request_file(&paths), &json!({"id": "a", "force": false, "nonce": app.nonce}));
+    };
+    let reply = || actuals::control::read_json(&actuals::control::reply_file(&paths)).map(|r| r["code"].as_i64().unwrap());
+    let sig = |app: &std::sync::Arc<WebApp>, tab: &str, dirty: bool| app.seen_with(tab, Some(dirty), Some(false));
+    let t0 = now();
+
+    // 起動した直後: 待つ → 画面が答えたら、すぐ止める
     let d = WebApp::new(paths.clone(), true);
-    assert!(d.stop_refusal().unwrap().contains("分かりません"));
+    ask(&d);
+    d.handle_stop_request_at(t0);
+    d.handle_stop_request_at(t0 + 3.0);
+    assert_eq!(reply(), None, "答えを待たずに決めた");
+    sig(&d, "p1", false);
+    d.handle_stop_request_at(t0 + 4.0);
+    assert_eq!(reply(), Some(0));
+    // 起動した直後: 画面が一度も動いていない → 入力は無いと分かるので 10 秒で止める
+    let d = WebApp::new(paths.clone(), true);
+    ask(&d);
+    d.handle_stop_request_at(t0);
+    d.handle_stop_request_at(t0 + 9.0);
+    assert_eq!(reply(), None);
+    d.handle_stop_request_at(t0 + 10.0);
+    assert_eq!(reply(), Some(0));
+    // 待っている間に未保存と分かった → 断る
+    let d = WebApp::new(paths.clone(), true);
+    ask(&d);
+    d.handle_stop_request_at(t0);
+    sig(&d, "p1", true);
+    d.handle_stop_request_at(t0 + 1.0);
+    assert_eq!(reply(), Some(3));
+    // 処理中 → 待たずに断る
+    let d = WebApp::new(paths.clone(), true);
+    let work = d.inflight();
+    ask(&d);
+    d.handle_stop_request_at(t0);
+    assert_eq!(reply(), Some(3));
+    drop(work);
+
+    // 動いていた画面の合図が古い（休んでいた）→ 待つ → 答えたら止める・答えなければ分からないので断る
+    for answers in [true, false] {
+        let d = WebApp::new(paths.clone(), true);
+        sig(&d, "p1", false);
+        let late = now() + PAGE_LAPSE_SEC + 60.0;
+        ask(&d);
+        d.handle_stop_request_at(late);
+        assert_eq!(reply(), None);
+        if answers {
+            d.page_signal_at("p1", Some(false), Some(false), late + 2.0);
+            d.handle_stop_request_at(late + 2.3);
+            assert_eq!(reply(), Some(0));
+        } else {
+            d.handle_stop_request_at(late + 10.0);
+            assert_eq!(reply(), Some(3));
+        }
+    }
+    // 窓の画面は 1 つ: 読み直したら、前の画面の未保存は残さない（閉じた知らせが届かなくても）
+    let d = WebApp::new(paths.clone(), true);
+    sig(&d, "p1", true);
+    sig(&d, "p2", false);
+    sig(&d, "p1", true);
+    assert_eq!(d.busy_reason(), None);
 }
 
 /// 表示の好みは <データの場所>\runtime\ui.json。最初の HTML にテーマを入れて返す。壊れていたら既定の表示
