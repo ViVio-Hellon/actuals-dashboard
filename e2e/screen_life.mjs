@@ -244,13 +244,16 @@ async function desktop() {
   t = new Tool("win-min", []).start();
   await t.ready;
   await sleep(5000);
-  const show = (n) => ps(`$t = Add-Type -PassThru -Name W -Namespace U -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);'; $h = (Get-Process -Id ${t.p.pid}).MainWindowHandle; [void]$t::ShowWindow($h, ${n}); Start-Sleep -Milliseconds 300; "$h $($t::IsIconic($h))"`);
+  // 窓の番号は最初に取ったものを使い続ける（最小化の間に取り直すと、見えない別の窓を指すことがある）
+  const [hwnd, title] = ps(`[Console]::OutputEncoding = [Text.Encoding]::UTF8; $p = Get-Process -Id ${t.p.pid}; "$($p.MainWindowHandle)|$($p.MainWindowTitle)"`).split("|");
+  check("窓: ツールの窓をつかんだ（前提）", Number(hwnd) > 0 && title === "倉入実績集計", `${hwnd} ${title}`);
+  const show = (n) => ps(`$t = Add-Type -PassThru -Name W -Namespace U -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);'; $h = [IntPtr]${hwnd}; [void]$t::ShowWindow($h, ${n}); Start-Sleep -Milliseconds 300; "$($t::IsIconic($h)) $($t::IsWindowVisible($h))"`);
   const min = show(6);
-  check("窓: 最小化した（前提）", /^[1-9]\d* True$/.test(min), min);
+  check("窓: 最小化した（前提）", min === "True True", min);
   const gone = await t.gone(200); // 表の画面を見切る 3 分より長く
   check("窓: 最小化して 200 秒置いても終わらない", gone === null);
   const back = show(9);
-  check("窓: 戻した（前提）", /False$/.test(back), back);
+  check("窓: 戻した（前提）", back === "False True", back);
   await stopped("窓: 戻した直後に止められる");
 }
 

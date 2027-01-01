@@ -109,6 +109,7 @@ jobs:
           if ($LASTEXITCODE -ne 1) { throw "配る形の exe が答えない: $LASTEXITCODE $s" }
           Get-ChildItem $d -Recurse -File | ForEach-Object { Write-Host $_.FullName.Substring($d.Length + 1) $_.Length }
           "version=$want" >> $env:GITHUB_OUTPUT
+          exit 0   # --status の 1（動いていない）を、この手順の結果にしない
       - uses: actions/upload-artifact@v6
         with:
           name: ActualsDashboard-dist-${{ steps.dist.outputs.version }}
